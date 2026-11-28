@@ -323,3 +323,54 @@ jobs:
           path: dist/*.deb
           retention-days: 14
           if-no-files-found: error
+
+  publish-release:
+    name: Publish RPM & DEB to GitHub Release
+    needs: [build-rpm, build-deb]
+    if: >-
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true) ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out merged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.merge_commit_sha || github.sha }}
+
+      - name: Read project version from Cargo.toml
+        id: meta
+        run: |
+          VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Download RPM artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: clipcraft-rpm
+          path: release-assets
+
+      - name: Download DEB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: clipcraft-deb
+          path: release-assets
+
+      - name: Verify release assets
+        run: |
+          ls -lh release-assets/
+          test -n "$(find release-assets -maxdepth 1 -type f -name '*.rpm' -print -quit)"
+          test -n "$(find release-assets -maxdepth 1 -type f -name '*.deb' -print -quit)"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: ClipCraft v${{ steps.meta.outputs.version }}
+          generate_release_notes: true
+          files: |
+            release-assets/*.rpm
+            release-assets/*.deb
