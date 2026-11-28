@@ -72,10 +72,63 @@ pub struct Snippet {
     pub id: i64,
     pub name: String,
     pub content: String,
+    pub workspace_id: i64,
+    pub abbreviation: String,
     pub folder_id: Option<i64>,
     pub tags: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: i64,
+    pub name: String,
+    pub color: String,
+    pub is_default: bool,
+    pub is_temporary: bool,
+    pub is_archived: bool,
+    pub retention_days: Option<u32>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceDeleteAction {
+    MoveToDefault,
+    ArchiveWorkspace,
+    DeleteEntries,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasteKit {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub workspace_id: i64,
+    pub tags: Vec<String>,
+    pub item_count: usize,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasteKitItem {
+    pub id: i64,
+    pub kit_id: i64,
+    pub position: i64,
+    pub title: String,
+    pub content: String,
+    pub source_entry_id: Option<i64>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionGroup {
+    pub id: i64,
+    pub title: String,
+    pub workspace_id: i64,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,13 +139,16 @@ pub struct ClipboardEntry {
     pub preview_text: String,
     pub content_hash: String,
     pub category_id: Option<i64>,
+    pub workspace_id: i64,
     pub folder_id: Option<i64>,
+    pub version_group_id: Option<i64>,
     pub tags: Vec<Tag>,
     pub source_app: Option<String>,
     pub is_pinned: bool,
     pub is_favorite: bool,
     pub access_count: u64,
     pub is_sensitive: bool,
+    pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub byte_size: u64,
@@ -304,8 +360,10 @@ pub struct SearchQuery {
     pub content_type: Option<ContentType>,
     pub date_filter: DateFilter,
     pub sort_order: SortOrder,
+    pub workspace_id: Option<i64>,
     pub folder_id: Option<i64>,
     pub tag_id: Option<i64>,
+    pub version_group_id: Option<i64>,
     pub only_pinned: bool,
     pub only_favorites: bool,
     pub limit: usize,
@@ -319,8 +377,10 @@ impl Default for SearchQuery {
             content_type: None,
             date_filter: DateFilter::All,
             sort_order: SortOrder::Newest,
+            workspace_id: None,
             folder_id: None,
             tag_id: None,
+            version_group_id: None,
             only_pinned: false,
             only_favorites: false,
             limit: 25,
@@ -352,6 +412,9 @@ pub struct UserSettings {
     pub run_in_background: bool,
     pub show_notifications: bool,
     pub poll_interval_ms: u64,
+    pub active_workspace_id: i64,
+    pub palette_shortcut: String,
+    pub paste_guard_enabled: bool,
 }
 
 impl Default for UserSettings {
@@ -378,6 +441,9 @@ impl Default for UserSettings {
             run_in_background: true,
             show_notifications: false,
             poll_interval_ms: 500,
+            active_workspace_id: 1,
+            palette_shortcut: "<Control><Alt>k".to_string(),
+            paste_guard_enabled: true,
         }
     }
 }
@@ -393,4 +459,108 @@ pub struct HistoryStats {
     pub image_count: usize,
     pub image_storage_bytes: u64,
     pub recent_24h_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuleConditionKind {
+    Contains,
+    Regex,
+    UrlDomain,
+    MinLength,
+    ContentType,
+}
+
+impl RuleConditionKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RuleConditionKind::Contains => "contains",
+            RuleConditionKind::Regex => "regex",
+            RuleConditionKind::UrlDomain => "url_domain",
+            RuleConditionKind::MinLength => "min_length",
+            RuleConditionKind::ContentType => "content_type",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "regex" => RuleConditionKind::Regex,
+            "url_domain" => RuleConditionKind::UrlDomain,
+            "min_length" => RuleConditionKind::MinLength,
+            "content_type" => RuleConditionKind::ContentType,
+            _ => RuleConditionKind::Contains,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            RuleConditionKind::Contains => "contains",
+            RuleConditionKind::Regex => "matches regex",
+            RuleConditionKind::UrlDomain => "domain is",
+            RuleConditionKind::MinLength => "length >=",
+            RuleConditionKind::ContentType => "type is",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuleActionKind {
+    Pin,
+    AddTag,
+    AssignWorkspace,
+    MarkSensitive,
+    TrimWhitespace,
+    StripUrlTracking,
+    Ignore,
+}
+
+impl RuleActionKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RuleActionKind::Pin => "pin",
+            RuleActionKind::AddTag => "add_tag",
+            RuleActionKind::AssignWorkspace => "assign_workspace",
+            RuleActionKind::MarkSensitive => "mark_sensitive",
+            RuleActionKind::TrimWhitespace => "trim_whitespace",
+            RuleActionKind::StripUrlTracking => "strip_tracking",
+            RuleActionKind::Ignore => "ignore",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "add_tag" => RuleActionKind::AddTag,
+            "assign_workspace" => RuleActionKind::AssignWorkspace,
+            "mark_sensitive" => RuleActionKind::MarkSensitive,
+            "trim_whitespace" => RuleActionKind::TrimWhitespace,
+            "strip_tracking" => RuleActionKind::StripUrlTracking,
+            "ignore" => RuleActionKind::Ignore,
+            _ => RuleActionKind::Pin,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            RuleActionKind::Pin => "Pin clip",
+            RuleActionKind::AddTag => "Add tag",
+            RuleActionKind::AssignWorkspace => "Move to workspace",
+            RuleActionKind::MarkSensitive => "Mark sensitive",
+            RuleActionKind::TrimWhitespace => "Trim whitespace",
+            RuleActionKind::StripUrlTracking => "Strip tracking params",
+            RuleActionKind::Ignore => "Ignore clip",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationRule {
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub priority: i32,
+    pub workspace_id: Option<i64>,
+    pub condition_kind: RuleConditionKind,
+    pub condition_value: String,
+    pub action_kind: RuleActionKind,
+    pub action_value: String,
+    pub created_at: DateTime<Utc>,
 }

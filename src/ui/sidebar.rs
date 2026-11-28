@@ -1,5 +1,8 @@
 use crate::app::MonitorStatus;
-use crate::models::{ContentType, Folder, HistoryStats, Tag, ThemeMode, UserSettings};
+use crate::models::{
+    ContentType, Folder, HistoryStats, Tag, ThemeMode, UserSettings, Workspace,
+    WorkspaceDeleteAction,
+};
 use crate::ui::shortcuts_ui::{KeycapList, ShortcutCaptureModal};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use dioxus::prelude::*;
@@ -12,6 +15,10 @@ pub enum NavSection {
     Pinned,
     Favorites,
     Snippets,
+    PasteKits,
+    Versions,
+    Timeline,
+    Rules,
     Statistics,
     Settings,
 }
@@ -26,20 +33,30 @@ impl NavSection {
 #[component]
 pub fn Sidebar(
     active: NavSection,
+    collapsed: bool,
     stats: HistoryStats,
     settings: UserSettings,
+    workspaces: Vec<Workspace>,
+    archived_workspaces: Vec<Workspace>,
     folders: Vec<Folder>,
     tags: Vec<Tag>,
     selected_folder: Option<i64>,
     selected_tag: Option<i64>,
     backend_name: &'static str,
     monitor_status: MonitorStatus,
+    on_toggle_collapse: EventHandler<()>,
     on_select: EventHandler<NavSection>,
+    on_switch_workspace: EventHandler<i64>,
+    on_create_workspace: EventHandler<(String, bool, Option<u32>)>,
+    on_rename_workspace: EventHandler<(i64, String)>,
+    on_archive_workspace: EventHandler<(i64, bool)>,
+    on_delete_workspace: EventHandler<(i64, WorkspaceDeleteAction)>,
     on_select_folder: EventHandler<Option<i64>>,
     on_create_folder: EventHandler<String>,
     on_delete_folder: EventHandler<i64>,
     on_select_tag: EventHandler<Option<i64>>,
     on_delete_tag: EventHandler<i64>,
+    on_open_palette: EventHandler<()>,
     on_toggle_private: EventHandler<()>,
     on_toggle_pause: EventHandler<()>,
     on_toggle_theme: EventHandler<()>,
@@ -47,12 +64,26 @@ pub fn Sidebar(
     on_quit: EventHandler<()>,
 ) -> Element {
     let mut menu_open = use_signal(|| false);
+    let mut ws_mgr_open = use_signal(|| false);
+    let mut new_ws_name = use_signal(String::new);
+    let mut new_ws_temp = use_signal(|| false);
+    let mut new_ws_ret = use_signal(|| String::from("0"));
+    let mut rename_ws_text = use_signal(String::new);
+    let mut delete_ws_target = use_signal(|| Option::<Workspace>::None);
+
     let mut new_folder_name = use_signal(String::new);
     let mut capture_open = use_signal(|| false);
     let icon_uri = format!("data:image/png;base64,{}", STANDARD.encode(ICON_128_PNG));
 
     let private_mode = settings.private_mode;
     let theme = settings.theme;
+    let active_ws_id = settings.active_workspace_id;
+    let current_ws = workspaces
+        .iter()
+        .find(|w| w.id == active_ws_id)
+        .cloned()
+        .or_else(|| workspaces.first().cloned());
+
     let s_shortcut = settings.clone();
     let s_autostart = settings.clone();
     let s_notif = settings.clone();
@@ -64,17 +95,249 @@ pub fn Sidebar(
         MonitorStatus::Error(_) => "Clipboard Error",
     };
 
+    if collapsed {
+        return rsx! {
+            aside { class: "sidebar collapsed",
+                button {
+                    class: "btn-icon",
+                    style: "font-size: 16px; width: 38px; height: 34px;",
+                    title: "Expand sidebar",
+                    onclick: move |_| on_toggle_collapse.call(()),
+                    "»"
+                }
+                button {
+                    class: "btn",
+                    style: "padding: 5px 7px; font-size: 11px;",
+                    title: "Command Palette (Ctrl+K)",
+                    onclick: move |_| on_open_palette.call(()),
+                    "⌘K"
+                }
+                div { class: "menu-divider", style: "width: 100%;" }
+                for (sec, label, dot) in [
+                    (NavSection::All, "All Clips", "var(--accent-blue)"),
+                    (NavSection::Pinned, "Pinned", "var(--accent-yellow)"),
+                    (NavSection::Favorites, "Favorites", "var(--accent-peach)"),
+                    (NavSection::Snippets, "Snippets", "var(--accent-green)"),
+                    (NavSection::PasteKits, "Paste Kits", "var(--accent-blue)"),
+                    (NavSection::Versions, "Version Diffs", "var(--accent-yellow)"),
+                    (NavSection::Timeline, "Timeline", "var(--accent-blue)"),
+                    (NavSection::Rules, "Automation Rules", "var(--accent-peach)"),
+                    (NavSection::Statistics, "Statistics", "var(--accent-blue)"),
+                    (NavSection::Settings, "Settings & Privacy", "var(--text-secondary)"),
+                ] {
+                    button {
+                        key: "cnav-{label}",
+                        class: if active == sec { "nav-item active" } else { "nav-item" },
+                        style: "justify-content: center; padding: 9px 0;",
+                        title: "{label}",
+                        onclick: move |_| on_select.call(sec),
+                        span { class: "nav-dot", style: "background: {dot}; width: 10px; height: 10px;" }
+                    }
+                }
+                div { style: "margin-top: auto; display: flex; flex-direction: column; gap: 6px; width: 100%; align-items: center;",
+                    button {
+                        class: if private_mode { "pill-toggle private-on" } else { "pill-toggle" },
+                        style: "justify-content: center; width: 38px; padding: 7px 0;",
+                        title: if private_mode { "Private Mode: ON" } else { "Private Mode: OFF" },
+                        onclick: move |_| on_toggle_private.call(()),
+                        if private_mode { "P*" } else { "P" }
+                    }
+                    button {
+                        class: "pill-toggle",
+                        style: "justify-content: center; width: 38px; padding: 7px 0;",
+                        title: "Toggle Theme",
+                        onclick: move |_| on_toggle_theme.call(()),
+                        if theme == ThemeMode::Light { "L" } else { "D" }
+                    }
+                }
+            }
+        };
+    }
+
     rsx! {
         aside { class: "sidebar",
             div { class: "brand",
-                img {
-                    class: "brand-mark",
-                    src: "{icon_uri}",
-                    alt: "ClipCraft",
+                div { class: "brand-left",
+                    img {
+                        class: "brand-mark",
+                        src: "{icon_uri}",
+                        alt: "ClipCraft",
+                    }
+                    div {
+                        div { class: "brand-title", "ClipCraft" }
+                        div { class: "brand-sub", "{status_label} · {backend_name}" }
+                    }
                 }
-                div {
-                    div { class: "brand-title", "ClipCraft" }
-                    div { class: "brand-sub", "{status_label} · {backend_name}" }
+                button {
+                    class: "btn-icon",
+                    style: "font-size: 16px; padding: 4px 8px;",
+                    title: "Collapse sidebar",
+                    onclick: move |_| on_toggle_collapse.call(()),
+                    "«"
+                }
+            }
+
+            div { class: "nav-section",
+                div { style: "display: flex; justify-content: space-between; align-items: center; padding-right: 4px;",
+                    div { class: "nav-label", "Workspace" }
+                    button {
+                        class: "btn-icon",
+                        title: "Manage Workspaces",
+                        onclick: move |_| {
+                            let next = !*ws_mgr_open.read();
+                            ws_mgr_open.set(next);
+                        },
+                        if *ws_mgr_open.read() { "Done" } else { "Manage" }
+                    }
+                }
+                div { style: "display: flex; gap: 4px; padding: 0 4px;",
+                    select {
+                        class: "select-pill",
+                        style: "flex: 1; min-width: 0;",
+                        onchange: move |ev| {
+                            if let Ok(wid) = ev.value().parse::<i64>() {
+                                on_switch_workspace.call(wid);
+                            }
+                        },
+                        for ws in &workspaces {
+                            option {
+                                value: "{ws.id}",
+                                selected: ws.id == active_ws_id,
+                                if ws.is_temporary { "{ws.name} (Temp)" } else { "{ws.name}" }
+                            }
+                        }
+                    }
+                    button {
+                        class: "btn",
+                        style: "padding: 4px 8px; font-size: 11px;",
+                        title: "Command Palette (Ctrl+K)",
+                        onclick: move |_| on_open_palette.call(()),
+                        "⌘K"
+                    }
+                }
+
+                div { style: "display: flex; gap: 4px; padding: 4px 4px 0;",
+                    input {
+                        class: "text-input",
+                        style: "flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px;",
+                        r#type: "text",
+                        placeholder: "New workspace...",
+                        value: "{new_ws_name}",
+                        oninput: move |ev| new_ws_name.set(ev.value()),
+                    }
+                    button {
+                        class: "btn btn-primary",
+                        style: "padding: 4px 9px; font-size: 11.5px;",
+                        title: "Add Workspace",
+                        onclick: move |_| {
+                            let name = new_ws_name.read().trim().to_string();
+                            if !name.is_empty() {
+                                let temp = *new_ws_temp.read();
+                                let ret = new_ws_ret.read().parse::<u32>().ok().filter(|&d| d > 0);
+                                on_create_workspace.call((name, temp, ret));
+                                new_ws_name.set(String::new());
+                                new_ws_temp.set(false);
+                            }
+                        },
+                        "Add"
+                    }
+                }
+
+                if *ws_mgr_open.read() {
+                    div {
+                        style: "background: var(--bg-app); border: 1px solid var(--border); border-radius: 10px; padding: 8px; margin: 4px; display: flex; flex-direction: column; gap: 6px;",
+                        div { style: "display: flex; align-items: center; justify-content: space-between; font-size: 11px;",
+                            label { style: "display: flex; align-items: center; gap: 4px; cursor: pointer;",
+                                input {
+                                    r#type: "checkbox",
+                                    checked: *new_ws_temp.read(),
+                                    onchange: move |ev| new_ws_temp.set(ev.checked()),
+                                }
+                                "Temporary (new)"
+                            }
+                            select {
+                                class: "select-pill",
+                                style: "padding: 2px 6px; font-size: 11px;",
+                                onchange: move |ev| new_ws_ret.set(ev.value()),
+                                option { value: "0", selected: *new_ws_ret.read() == "0", "Global Ret." }
+                                option { value: "1", selected: *new_ws_ret.read() == "1", "1 day" }
+                                option { value: "7", selected: *new_ws_ret.read() == "7", "7 days" }
+                                option { value: "30", selected: *new_ws_ret.read() == "30", "30 days" }
+                            }
+                        }
+
+                        if let Some(ws) = current_ws.clone() {
+                            div { class: "menu-divider" }
+                            div { style: "font-size: 11px; color: var(--text-secondary);",
+                                "Selected: {ws.name}"
+                            }
+                            div { style: "display: flex; gap: 4px;",
+                                input {
+                                    class: "text-input",
+                                    style: "flex: 1; min-width: 0; padding: 4px 6px; font-size: 11px;",
+                                    r#type: "text",
+                                    placeholder: "Rename...",
+                                    value: "{rename_ws_text}",
+                                    oninput: move |ev| rename_ws_text.set(ev.value()),
+                                }
+                                button {
+                                    class: "btn",
+                                    style: "padding: 3px 6px; font-size: 11px;",
+                                    onclick: move |_| {
+                                        let r = rename_ws_text.read().trim().to_string();
+                                        if !r.is_empty() {
+                                            on_rename_workspace.call((ws.id, r));
+                                            rename_ws_text.set(String::new());
+                                        }
+                                    },
+                                    "Rename"
+                                }
+                            }
+                            if !ws.is_default {
+                                {
+                                    let ws_del = ws.clone();
+                                    let wid = ws.id;
+                                    rsx! {
+                                        div { style: "display: flex; gap: 4px;",
+                                            button {
+                                                class: "btn",
+                                                style: "flex: 1; font-size: 11px; padding: 3px 6px;",
+                                                onclick: move |_| on_archive_workspace.call((wid, true)),
+                                                "Archive"
+                                            }
+                                            button {
+                                                class: "btn btn-danger",
+                                                style: "flex: 1; font-size: 11px; padding: 3px 6px;",
+                                                onclick: move |_| delete_ws_target.set(Some(ws_del.clone())),
+                                                "Delete"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !archived_workspaces.is_empty() {
+                            div { class: "menu-divider" }
+                            div { style: "font-size: 11px; color: var(--text-secondary);", "Archived" }
+                            for aws in &archived_workspaces {
+                                {
+                                    let aid = aws.id;
+                                    rsx! {
+                                        div { key: "arch-ws-{aid}", style: "display: flex; justify-content: space-between; align-items: center; font-size: 11px;",
+                                            span { "{aws.name}" }
+                                            button {
+                                                class: "btn",
+                                                style: "padding: 2px 6px; font-size: 10px;",
+                                                onclick: move |_| on_archive_workspace.call((aid, false)),
+                                                "Restore"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -117,6 +380,38 @@ pub fn Sidebar(
                     span { class: "nav-item-left",
                         span { class: "nav-dot", style: "background: var(--accent-green);" }
                         "Snippets"
+                    }
+                }
+                button {
+                    class: if active == NavSection::PasteKits { "nav-item active" } else { "nav-item" },
+                    onclick: move |_| on_select.call(NavSection::PasteKits),
+                    span { class: "nav-item-left",
+                        span { class: "nav-dot", style: "background: var(--accent-blue);" }
+                        "Paste Kits"
+                    }
+                }
+                button {
+                    class: if active == NavSection::Versions { "nav-item active" } else { "nav-item" },
+                    onclick: move |_| on_select.call(NavSection::Versions),
+                    span { class: "nav-item-left",
+                        span { class: "nav-dot", style: "background: var(--accent-yellow);" }
+                        "Version Diffs"
+                    }
+                }
+                button {
+                    class: if active == NavSection::Timeline { "nav-item active" } else { "nav-item" },
+                    onclick: move |_| on_select.call(NavSection::Timeline),
+                    span { class: "nav-item-left",
+                        span { class: "nav-dot", style: "background: var(--accent-blue);" }
+                        "Timeline"
+                    }
+                }
+                button {
+                    class: if active == NavSection::Rules { "nav-item active" } else { "nav-item" },
+                    onclick: move |_| on_select.call(NavSection::Rules),
+                    span { class: "nav-item-left",
+                        span { class: "nav-dot", style: "background: var(--accent-peach);" }
+                        "Automation Rules"
                     }
                 }
             }
@@ -333,6 +628,57 @@ pub fn Sidebar(
                         on_save_settings.call(next);
                     },
                     on_close: move |_| capture_open.set(false),
+                }
+            }
+
+            if let Some(ws_del) = delete_ws_target.read().clone() {
+                div {
+                    class: "modal-backdrop",
+                    onclick: move |_| delete_ws_target.set(None),
+                    div {
+                        class: "modal-panel",
+                        style: "max-width: 460px;",
+                        onclick: move |ev| ev.stop_propagation(),
+                        div { class: "modal-header",
+                            h3 { "Delete Workspace \"{ws_del.name}\"" }
+                        }
+                        div { class: "modal-body",
+                            p {
+                                "Choose how to handle existing clipboard entries in this workspace:"
+                            }
+                        }
+                        div { class: "modal-footer", style: "flex-wrap: wrap; gap: 8px;",
+                            button {
+                                class: "btn",
+                                onclick: move |_| delete_ws_target.set(None),
+                                "Cancel"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: move |_| {
+                                    on_delete_workspace.call((ws_del.id, WorkspaceDeleteAction::ArchiveWorkspace));
+                                    delete_ws_target.set(None);
+                                },
+                                "Archive Instead"
+                            }
+                            button {
+                                class: "btn btn-primary",
+                                onclick: move |_| {
+                                    on_delete_workspace.call((ws_del.id, WorkspaceDeleteAction::MoveToDefault));
+                                    delete_ws_target.set(None);
+                                },
+                                "Move Entries to Default"
+                            }
+                            button {
+                                class: "btn btn-danger",
+                                onclick: move |_| {
+                                    on_delete_workspace.call((ws_del.id, WorkspaceDeleteAction::DeleteEntries));
+                                    delete_ws_target.set(None);
+                                },
+                                "Delete Workspace & Entries"
+                            }
+                        }
+                    }
                 }
             }
         }

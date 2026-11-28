@@ -85,8 +85,11 @@ impl ClipboardAdapter for HybridWaylandAdapter {
 
     fn write(&self, payload: &ClipboardPayload) -> Result<(), ClipboardError> {
         let wl_res = self.wayland.write(payload);
+        if wl_res.is_ok() {
+            return Ok(());
+        }
         if self.has_x11 {
-            let _ = self.x11.write(payload);
+            return self.x11.write(payload);
         }
         wl_res
     }

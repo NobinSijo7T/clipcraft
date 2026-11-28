@@ -11,12 +11,13 @@ pub fn SettingsView(
     settings: UserSettings,
     exclusions: Vec<AppExclusion>,
     stats: HistoryStats,
+    active_workspace_name: String,
     on_save: EventHandler<UserSettings>,
     on_add_exclusion: EventHandler<String>,
     on_remove_exclusion: EventHandler<i64>,
     on_clear_history: EventHandler<bool>,
     on_clear_images: EventHandler<bool>,
-    on_export: EventHandler<(String, bool)>,
+    on_export: EventHandler<(String, bool, Option<i64>)>,
     on_import: EventHandler<String>,
     on_backup: EventHandler<String>,
     on_restore: EventHandler<String>,
@@ -24,6 +25,7 @@ pub fn SettingsView(
     let mut new_app = use_signal(String::new);
     let mut capture_target = use_signal(|| Option::<(&'static str, &'static str, String)>::None);
     let mut shortcut_search = use_signal(String::new);
+    let mut export_workspace_only = use_signal(|| true);
     let mut export_path = use_signal(|| {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
         format!("{}/clipcraft-export.json", home)
@@ -47,6 +49,7 @@ pub fn SettingsView(
     let s_card_size = settings.clone();
     let s_retention = settings.clone();
     let s_img_limit = settings.clone();
+    let s_paste_guard = settings.clone();
     let s_shortcuts = settings.clone();
 
     rsx! {
@@ -75,6 +78,22 @@ pub fn SettingsView(
                                 on_save.call(next);
                             },
                             if settings.private_mode { "Enabled" } else { "Disabled" }
+                        }
+                    }
+
+                    div { class: "setting-row",
+                        div {
+                            div { "Terminal Paste Guard" }
+                            div { class: "setting-desc", "Warn before copying multiline or risky shell commands." }
+                        }
+                        button {
+                            class: if settings.paste_guard_enabled { "btn btn-primary" } else { "btn" },
+                            onclick: move |_| {
+                                let mut next = s_paste_guard.clone();
+                                next.paste_guard_enabled = !next.paste_guard_enabled;
+                                on_save.call(next);
+                            },
+                            if settings.paste_guard_enabled { "Enabled" } else { "Disabled" }
                         }
                     }
 
@@ -350,6 +369,7 @@ pub fn SettingsView(
                             let items = [
                                 ("global", "Open ClipCraft", settings.global_shortcut.clone()),
                                 ("popup", "Quick Clipboard Popup", settings.popup_shortcut.clone()),
+                                ("palette", "Command Palette", settings.palette_shortcut.clone()),
                                 ("private", "Toggle Private Mode", settings.private_shortcut.clone()),
                                 ("pause", "Pause Monitoring", settings.pause_shortcut.clone()),
                             ];
@@ -399,10 +419,26 @@ pub fn SettingsView(
                         value: "{export_path}",
                         oninput: move |ev| export_path.set(ev.value()),
                     }
+                    div { style: "display: flex; align-items: center; justify-content: space-between; font-size: 12px;",
+                        span { "Export scope:" }
+                        select {
+                            class: "select-pill",
+                            onchange: move |ev| export_workspace_only.set(ev.value() == "current"),
+                            option { value: "current", selected: *export_workspace_only.read(), "Workspace: {active_workspace_name}" }
+                            option { value: "all", selected: !*export_workspace_only.read(), "All Workspaces" }
+                        }
+                    }
                     div { style: "display: flex; gap: 8px; flex-wrap: wrap;",
                         button {
                             class: "btn btn-primary",
-                            onclick: move |_| on_export.call((export_path.read().clone(), true)),
+                            onclick: move |_| {
+                                let ws_filter = if *export_workspace_only.read() {
+                                    Some(settings.active_workspace_id)
+                                } else {
+                                    None
+                                };
+                                on_export.call((export_path.read().clone(), true, ws_filter));
+                            },
                             "Export JSON"
                         }
                         button {
@@ -427,6 +463,15 @@ pub fn SettingsView(
                         }
                         button {
                             class: "btn",
+                            onclick: move |_| {
+                                let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+                                let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+                                on_backup.call(format!("{}/clipcraft-snapshot-{}.db", home, ts));
+                            },
+                            "Timestamped Snapshot"
+                        }
+                        button {
+                            class: "btn",
                             onclick: move |_| on_restore.call(backup_path.read().clone()),
                             "Restore SQLite"
                         }
@@ -443,6 +488,7 @@ pub fn SettingsView(
                         match key_id {
                             "global" => next.global_shortcut = new_binding,
                             "popup" => next.popup_shortcut = new_binding,
+                            "palette" => next.palette_shortcut = new_binding,
                             "private" => next.private_shortcut = new_binding,
                             "pause" => next.pause_shortcut = new_binding,
                             _ => {}

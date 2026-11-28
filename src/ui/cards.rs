@@ -1,3 +1,4 @@
+use crate::app::file_inspect::parse_file_uris;
 use crate::app::transforms::{detect_code_language, extract_url_domain};
 use crate::app::AppService;
 use crate::models::{ClipboardEntry, ContentType};
@@ -51,6 +52,29 @@ pub fn ClipboardCard(
         None
     };
 
+    let inspected_files = if entry.content_type == ContentType::File {
+        entry
+            .text_content
+            .as_deref()
+            .map(parse_file_uris)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let exp_badge = entry.expires_at.map(|exp| {
+        let secs = (exp - chrono::Utc::now()).num_seconds();
+        if secs <= 0 {
+            "Expiring".to_string()
+        } else if secs < 60 {
+            format!("Exp {}s", secs)
+        } else if secs < 3600 {
+            format!("Exp {}m", secs / 60)
+        } else {
+            format!("Exp {}h", secs / 3600)
+        }
+    });
+
     rsx! {
         div { class: if is_selected { "clip-card is-selected" } else { "clip-card" },
             div { class: "card-top",
@@ -58,6 +82,9 @@ pub fn ClipboardCard(
                     span { class: "{badge_class}", "{entry.content_type.label()}" }
                     if let Some(lang) = code_lang {
                         span { class: "code-lang-pill", "{lang}" }
+                    }
+                    if let Some(exp_lbl) = exp_badge {
+                        span { class: "sensitive-badge", "{exp_lbl}" }
                     }
                     if entry.is_sensitive {
                         span { class: "sensitive-badge", "Sensitive" }
@@ -84,6 +111,32 @@ pub fn ClipboardCard(
                     div { class: "card-img-info",
                         span { "{img.width} × {img.height}" }
                         span { "{format_bytes(img.byte_size)}" }
+                    }
+                }
+            } else if !inspected_files.is_empty() {
+                div {
+                    class: "card-body",
+                    onclick: move |_| on_preview.call(preview_entry2.clone()),
+                    for f in inspected_files.iter().take(3) {
+                        div {
+                            key: "cf-{f.file_name}",
+                            style: "display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; margin-bottom: 3px;",
+                            span { style: "font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;",
+                                if f.is_dir { "📁 {f.file_name}" } else { "📄 {f.file_name}" }
+                            }
+                            span { class: "card-meta",
+                                if let Some(sz) = f.byte_size {
+                                    "{format_bytes(sz)}"
+                                } else if f.exists {
+                                    "Dir"
+                                } else {
+                                    "Missing"
+                                }
+                            }
+                        }
+                    }
+                    if inspected_files.len() > 3 {
+                        div { class: "setting-desc", "+{inspected_files.len() - 3} more files" }
                     }
                 }
             } else if code_lang.is_some() {

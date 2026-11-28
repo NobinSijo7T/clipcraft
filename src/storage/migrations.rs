@@ -48,6 +48,14 @@ pub fn run_migrations(conn: &Connection) -> Result<(), MigrationError> {
         )?;
     }
 
+    if current_version < 3 {
+        migrate_v3(conn)?;
+        conn.execute(
+            "INSERT INTO schema_version (version, applied_at) VALUES (3, datetime('now'))",
+            [],
+        )?;
+    }
+
     Ok(())
 }
 
@@ -241,4 +249,192 @@ fn migrate_v2(conn: &Connection) -> Result<(), rusqlite::Error> {
     }
 
     Ok(())
+}
+
+fn migrate_v3(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS workspaces (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            color TEXT NOT NULL DEFAULT '#A9C5FF',
+            is_default INTEGER NOT NULL DEFAULT 0,
+            is_temporary INTEGER NOT NULL DEFAULT 0,
+            is_archived INTEGER NOT NULL DEFAULT 0,
+            retention_days INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        INSERT OR IGNORE INTO workspaces (id, name, color, is_default, is_temporary, is_archived, created_at, updated_at)
+        VALUES (1, 'Default', '#A9C5FF', 1, 0, 0, datetime('now'), datetime('now'));
+
+        CREATE TABLE IF NOT EXISTS paste_kits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            workspace_id INTEGER NOT NULL DEFAULT 1 REFERENCES workspaces(id) ON DELETE CASCADE,
+            tags_csv TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_paste_kits_ws ON paste_kits(workspace_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS paste_kit_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kit_id INTEGER NOT NULL REFERENCES paste_kits(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            source_entry_id INTEGER REFERENCES clipboard_entries(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_paste_kit_items_kit ON paste_kit_items(kit_id, position ASC);
+
+        CREATE TABLE IF NOT EXISTS version_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            workspace_id INTEGER NOT NULL DEFAULT 1 REFERENCES workspaces(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS automation_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            priority INTEGER NOT NULL DEFAULT 100,
+            workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE,
+            condition_kind TEXT NOT NULL,
+            condition_value TEXT NOT NULL,
+            action_kind TEXT NOT NULL,
+            action_value TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rules_priority ON automation_rules(enabled, priority ASC);
+        ",
+    )?;
+
+    let has_col = |table: &str, col_name: &str| -> bool {
+        let pragma = format!("PRAGMA table_info({})", table);
+        conn.prepare(&pragma)
+            .and_then(|mut s| {
+                let rows = s.query_map([], |r| r.get::<_, String>(1))?;
+                Ok(rows.filter_map(Result::ok).any(|c| c == col_name))
+            })
+            .unwrap_or(false)
+    };
+
+    if !has_col("clipboard_entries", "workspace_id") {
+        conn.execute(
+            "ALTER TABLE clipboard_entries ADD COLUMN workspace_id INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_entries_workspace ON clipboard_entries(workspace_id, updated_at DESC)",
+            [],
+        )?;
+    }
+
+    if !has_col("clipboard_entries", "version_group_id") {
+        conn.execute(
+            "ALTER TABLE clipboard_entries ADD COLUMN version_group_id INTEGER",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_entries_version_group ON clipboard_entries(version_group_id, created_at ASC)",
+            [],
+        )?;
+    }
+
+    if !has_col("clipboard_entries", "expires_at") {
+        conn.execute(
+            "ALTER TABLE clipboard_entries ADD COLUMN expires_at TEXT",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_entries_expires ON clipboard_entries(expires_at)",
+            [],
+        )?;
+    }
+
+    if !has_col("snippets", "workspace_id") {
+        conn.execute(
+            "ALTER TABLE snippets ADD COLUMN workspace_id INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+
+    if !has_col("snippets", "abbreviation") {
+        conn.execute(
+            "ALTER TABLE snippets ADD COLUMN abbreviation TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+
+    if !has_col("tags", "workspace_id") {
+        conn.execute(
+            "ALTER TABLE tags ADD COLUMN workspace_id INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_v2_to_v3_migration_preserves_existing_data() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        migrate_v1(&conn).unwrap();
+        migrate_v2(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO schema_version (version, applied_at) VALUES (2, datetime('now'))",
+            [],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO clipboard_entries
+             (content_type, text_content, preview_text, content_hash, created_at, updated_at, byte_size, mime_type)
+             VALUES ('text', 'legacy item', 'legacy item', 'hash_legacy', datetime('now'), datetime('now'), 11, 'text/plain')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO snippets (name, content, tags_csv, created_at, updated_at)
+             VALUES ('Legacy', 'content', '', datetime('now'), datetime('now'))",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO tags (name) VALUES ('legacy_tag')", [])
+            .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        let ws_id: i64 = conn
+            .query_row(
+                "SELECT workspace_id FROM clipboard_entries WHERE content_hash = 'hash_legacy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ws_id, 1);
+
+        let snip_ws: i64 = conn
+            .query_row(
+                "SELECT workspace_id FROM snippets WHERE name = 'Legacy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(snip_ws, 1);
+    }
 }

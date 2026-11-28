@@ -1,7 +1,8 @@
 use crate::models::{
-    AccentColor, AppExclusion, CardSize, ClipboardEntry, ContentType, DateFilter,
-    DuplicateHandling, Folder, HistoryStats, ImageMetadata, LayoutDensity, SearchQuery,
-    SensitiveHandling, Snippet, SortOrder, Tag, ThemeMode, UserSettings, ViewMode,
+    AccentColor, AppExclusion, AutomationRule, CardSize, ClipboardEntry, ContentType, DateFilter,
+    DuplicateHandling, Folder, HistoryStats, ImageMetadata, LayoutDensity, PasteKit, PasteKitItem,
+    RuleActionKind, RuleConditionKind, SearchQuery, SensitiveHandling, Snippet, SortOrder, Tag,
+    ThemeMode, UserSettings, VersionGroup, ViewMode, Workspace, WorkspaceDeleteAction,
 };
 use crate::storage::image_store::{ImageStore, ImageStoreError};
 use crate::storage::migrations::{run_migrations, MigrationError};
@@ -85,6 +86,8 @@ impl Database {
             None
         };
 
+        let expires_str: Option<String> = row.get("expires_at").unwrap_or(None);
+
         Ok(ClipboardEntry {
             id: row.get("id")?,
             content_type: ContentType::from_str(&content_type_str),
@@ -92,13 +95,16 @@ impl Database {
             preview_text: row.get("preview_text")?,
             content_hash: row.get("content_hash")?,
             category_id: row.get("category_id")?,
+            workspace_id: row.get::<_, i64>("workspace_id").unwrap_or(1),
             folder_id: row.get("folder_id")?,
+            version_group_id: row.get("version_group_id").unwrap_or(None),
             tags: Vec::new(),
             source_app: row.get("source_app")?,
             is_pinned: row.get::<_, i64>("is_pinned")? != 0,
             is_favorite: row.get::<_, i64>("is_favorite")? != 0,
             access_count: row.get::<_, i64>("access_count").unwrap_or(0) as u64,
             is_sensitive: row.get::<_, i64>("is_sensitive").unwrap_or(0) != 0,
+            expires_at: expires_str.as_deref().map(Self::parse_dt),
             created_at: Self::parse_dt(&created_str),
             updated_at: Self::parse_dt(&updated_str),
             byte_size: row.get::<_, i64>("byte_size")? as u64,
@@ -122,10 +128,12 @@ impl Database {
             source_app,
             DuplicateHandling::UpdateTimestamp,
             false,
+            1,
         )?
         .ok_or_else(|| StorageError::Custom("Duplicate entry ignored".to_string()))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_text_entry_with_options(
         &self,
         content_type: ContentType,
@@ -134,6 +142,7 @@ impl Database {
         source_app: Option<&str>,
         duplicate_handling: DuplicateHandling,
         is_sensitive: bool,
+        workspace_id: i64,
     ) -> Result<Option<i64>, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let hash = Self::hash_text(text);
@@ -142,13 +151,13 @@ impl Database {
         let byte_size = text.len() as i64;
 
         if duplicate_handling != DuplicateHandling::KeepBoth {
-            // Verify both hash AND exact text_content to prevent hash collision bugs
+            // Verify both hash AND exact text_content within workspace to prevent hash collision bugs
             let existing_id: Option<i64> = conn
                 .query_row(
                     "SELECT id FROM clipboard_entries
-                     WHERE content_hash = ?1 AND content_type = ?2 AND text_content = ?3
+                     WHERE content_hash = ?1 AND content_type = ?2 AND text_content = ?3 AND workspace_id = ?4
                      LIMIT 1",
-                    params![hash, content_type.as_str(), text],
+                    params![hash, content_type.as_str(), text, workspace_id],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -176,15 +185,16 @@ impl Database {
 
         conn.execute(
             "INSERT INTO clipboard_entries (
-                content_type, text_content, preview_text, content_hash, category_id,
+                content_type, text_content, preview_text, content_hash, category_id, workspace_id,
                 source_app, is_pinned, is_favorite, is_sensitive, created_at, updated_at, byte_size, mime_type
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7, ?8, ?8, ?9, ?10)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?9, ?10, ?11)",
             params![
                 content_type.as_str(),
                 text,
                 preview,
                 hash,
                 category_id,
+                workspace_id,
                 source_app,
                 if is_sensitive { 1 } else { 0 },
                 now,
@@ -201,6 +211,7 @@ impl Database {
         raw_bytes: &[u8],
         mime_hint: &str,
         source_app: Option<&str>,
+        workspace_id: i64,
     ) -> Result<i64, StorageError> {
         let saved = self.image_store.save_image(raw_bytes, mime_hint)?;
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
@@ -238,8 +249,8 @@ impl Database {
 
         let existing_entry_id: Option<i64> = conn
             .query_row(
-                "SELECT id FROM clipboard_entries WHERE image_id = ?1 LIMIT 1",
-                params![image_id],
+                "SELECT id FROM clipboard_entries WHERE image_id = ?1 AND workspace_id = ?2 LIMIT 1",
+                params![image_id, workspace_id],
                 |r| r.get(0),
             )
             .optional()?;
@@ -261,12 +272,13 @@ impl Database {
 
         conn.execute(
             "INSERT INTO clipboard_entries (
-                content_type, text_content, preview_text, content_hash, category_id,
+                content_type, text_content, preview_text, content_hash, category_id, workspace_id,
                 source_app, is_pinned, is_favorite, created_at, updated_at, byte_size, mime_type, image_id
-            ) VALUES ('image', NULL, ?1, ?2, 3, ?3, 0, 0, ?4, ?4, ?5, ?6, ?7)",
+            ) VALUES ('image', NULL, ?1, ?2, 3, ?3, ?4, 0, 0, ?5, ?5, ?6, ?7, ?8)",
             params![
                 preview,
                 saved.sha256_hash,
+                workspace_id,
                 source_app,
                 now,
                 saved.byte_size as i64,
@@ -285,8 +297,8 @@ impl Database {
             "SELECT e.id, e.content_type,
                     CASE WHEN length(e.text_content) <= 4096 THEN e.text_content ELSE NULL END AS text_content,
                     e.preview_text, e.content_hash,
-                    e.category_id, e.folder_id, e.source_app, e.is_pinned, e.is_favorite,
-                    e.access_count, e.is_sensitive, e.created_at, e.updated_at, e.byte_size, e.mime_type,
+                    e.category_id, e.workspace_id, e.folder_id, e.version_group_id, e.source_app, e.is_pinned, e.is_favorite,
+                    e.access_count, e.is_sensitive, e.expires_at, e.created_at, e.updated_at, e.byte_size, e.mime_type,
                     i.id AS img_id, i.sha256_hash AS img_hash,
                     i.original_path AS img_original_path, i.thumbnail_path AS img_thumbnail_path,
                     i.mime_type AS img_mime_type, i.width AS img_width, i.height AS img_height,
@@ -317,9 +329,19 @@ impl Database {
             bind_values.push(rusqlite::types::Value::Text(ct.as_str().to_string()));
         }
 
+        if let Some(ws_id) = query.workspace_id {
+            conditions.push("e.workspace_id = ?".to_string());
+            bind_values.push(rusqlite::types::Value::Integer(ws_id));
+        }
+
         if let Some(folder_id) = query.folder_id {
             conditions.push("e.folder_id = ?".to_string());
             bind_values.push(rusqlite::types::Value::Integer(folder_id));
+        }
+
+        if let Some(vg_id) = query.version_group_id {
+            conditions.push("e.version_group_id = ?".to_string());
+            bind_values.push(rusqlite::types::Value::Integer(vg_id));
         }
 
         if query.only_pinned {
@@ -406,8 +428,8 @@ impl Database {
     pub fn get_entry(&self, id: i64) -> Result<Option<ClipboardEntry>, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let sql = "SELECT e.id, e.content_type, e.text_content, e.preview_text, e.content_hash,
-                          e.category_id, e.folder_id, e.source_app, e.is_pinned, e.is_favorite,
-                          e.access_count, e.is_sensitive, e.created_at, e.updated_at, e.byte_size, e.mime_type,
+                          e.category_id, e.workspace_id, e.folder_id, e.version_group_id, e.source_app, e.is_pinned, e.is_favorite,
+                          e.access_count, e.is_sensitive, e.expires_at, e.created_at, e.updated_at, e.byte_size, e.mime_type,
                           i.id AS img_id, i.sha256_hash AS img_hash,
                           i.original_path AS img_original_path, i.thumbnail_path AS img_thumbnail_path,
                           i.mime_type AS img_mime_type, i.width AS img_width, i.height AS img_height,
@@ -572,6 +594,34 @@ impl Database {
         Ok(())
     }
 
+    pub fn set_entry_expiry(
+        &self,
+        entry_id: i64,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let exp_str = expires_at.map(|d| d.to_rfc3339());
+        conn.execute(
+            "UPDATE clipboard_entries SET expires_at = ?1 WHERE id = ?2",
+            params![exp_str, entry_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn purge_expired_entries(&self) -> Result<usize, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let now = Utc::now().to_rfc3339();
+        let deleted = conn.execute(
+            "DELETE FROM clipboard_entries
+             WHERE expires_at IS NOT NULL AND datetime(expires_at) <= datetime(?1)",
+            params![now],
+        )?;
+        if deleted > 0 {
+            Self::prune_orphan_images(&conn, &self.image_store)?;
+        }
+        Ok(deleted)
+    }
+
     /// Batched cleanup to avoid CPU/disk spikes on large histories.
     pub fn cleanup_retention(
         &self,
@@ -582,12 +632,43 @@ impl Database {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let mut deleted = 0usize;
 
+        let now = Utc::now().to_rfc3339();
+        deleted += conn.execute(
+            "DELETE FROM clipboard_entries
+             WHERE expires_at IS NOT NULL AND datetime(expires_at) <= datetime(?1)",
+            params![now],
+        )?;
+
+        // Enforce per-workspace custom retention policies first
+        let mut ws_stmt = conn.prepare(
+            "SELECT id, retention_days FROM workspaces WHERE retention_days IS NOT NULL AND retention_days > 0",
+        )?;
+        let custom_wss: Vec<(i64, i64)> = ws_stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(ws_stmt);
+
+        for (ws_id, days) in custom_wss {
+            let ws_cutoff = (Utc::now() - Duration::days(days)).to_rfc3339();
+            deleted += conn.execute(
+                "DELETE FROM clipboard_entries WHERE id IN (
+                    SELECT id FROM clipboard_entries
+                    WHERE workspace_id = ?1 AND is_pinned = 0 AND is_favorite = 0 AND datetime(updated_at) < datetime(?2)
+                    LIMIT 250
+                )",
+                params![ws_id, ws_cutoff],
+            )?;
+        }
+
         if retention_days > 0 {
             let cutoff = (Utc::now() - Duration::days(retention_days as i64)).to_rfc3339();
             deleted += conn.execute(
                 "DELETE FROM clipboard_entries WHERE id IN (
-                    SELECT id FROM clipboard_entries
-                    WHERE is_pinned = 0 AND is_favorite = 0 AND updated_at < ?1
+                    SELECT e.id FROM clipboard_entries e
+                    LEFT JOIN workspaces w ON w.id = e.workspace_id
+                    WHERE e.is_pinned = 0 AND e.is_favorite = 0
+                      AND (w.retention_days IS NULL OR w.retention_days <= 0)
+                      AND datetime(e.updated_at) < datetime(?1)
                     LIMIT 250
                 )",
                 params![cutoff],
@@ -767,30 +848,44 @@ impl Database {
     }
 
     // Snippets
-    pub fn list_snippets(&self, folder_id: Option<i64>) -> Result<Vec<Snippet>, StorageError> {
+    pub fn list_snippets(
+        &self,
+        folder_id: Option<i64>,
+        workspace_id: Option<i64>,
+    ) -> Result<Vec<Snippet>, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        let (sql, bind): (&str, Vec<rusqlite::types::Value>) = match folder_id {
-            Some(fid) => (
-                "SELECT id, name, content, folder_id, tags_csv, created_at, updated_at
-                 FROM snippets WHERE folder_id = ?1 ORDER BY updated_at DESC",
-                vec![rusqlite::types::Value::Integer(fid)],
-            ),
-            None => (
-                "SELECT id, name, content, folder_id, tags_csv, created_at, updated_at
-                 FROM snippets ORDER BY updated_at DESC",
-                Vec::new(),
-            ),
+        let mut clauses = Vec::new();
+        let mut bind: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(fid) = folder_id {
+            bind.push(rusqlite::types::Value::Integer(fid));
+            clauses.push(format!("folder_id = ?{}", bind.len()));
+        }
+        if let Some(wid) = workspace_id {
+            bind.push(rusqlite::types::Value::Integer(wid));
+            clauses.push(format!("workspace_id = ?{}", bind.len()));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
         };
-        let mut stmt = conn.prepare(sql)?;
+        let sql = format!(
+            "SELECT id, name, content, workspace_id, abbreviation, folder_id, tags_csv, created_at, updated_at
+             FROM snippets{} ORDER BY updated_at DESC",
+            where_sql
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(bind), |r| {
-            let tags_csv: String = r.get(4)?;
-            let created_s: String = r.get(5)?;
-            let updated_s: String = r.get(6)?;
+            let tags_csv: String = r.get(6)?;
+            let created_s: String = r.get(7)?;
+            let updated_s: String = r.get(8)?;
             Ok(Snippet {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 content: r.get(2)?,
-                folder_id: r.get(3)?,
+                workspace_id: r.get(3)?,
+                abbreviation: r.get(4)?,
+                folder_id: r.get(5)?,
                 tags: tags_csv
                     .split(',')
                     .map(|s| s.trim().to_string())
@@ -810,18 +905,29 @@ impl Database {
         content: &str,
         folder_id: Option<i64>,
         tags: &[String],
+        workspace_id: i64,
+        abbreviation: &str,
     ) -> Result<i64, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let now = Utc::now().to_rfc3339();
         let tags_csv = tags.join(", ");
         conn.execute(
-            "INSERT INTO snippets (name, content, folder_id, tags_csv, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![name.trim(), content, folder_id, tags_csv, now],
+            "INSERT INTO snippets (name, content, workspace_id, abbreviation, folder_id, tags_csv, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![
+                name.trim(),
+                content,
+                workspace_id,
+                abbreviation.trim(),
+                folder_id,
+                tags_csv,
+                now
+            ],
         )?;
         Ok(conn.last_insert_rowid())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_snippet(
         &self,
         id: i64,
@@ -829,13 +935,24 @@ impl Database {
         content: &str,
         folder_id: Option<i64>,
         tags: &[String],
+        workspace_id: i64,
+        abbreviation: &str,
     ) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let now = Utc::now().to_rfc3339();
         let tags_csv = tags.join(", ");
         conn.execute(
-            "UPDATE snippets SET name = ?1, content = ?2, folder_id = ?3, tags_csv = ?4, updated_at = ?5 WHERE id = ?6",
-            params![name.trim(), content, folder_id, tags_csv, now, id],
+            "UPDATE snippets SET name = ?1, content = ?2, folder_id = ?3, tags_csv = ?4, workspace_id = ?5, abbreviation = ?6, updated_at = ?7 WHERE id = ?8",
+            params![
+                name.trim(),
+                content,
+                folder_id,
+                tags_csv,
+                workspace_id,
+                abbreviation.trim(),
+                now,
+                id
+            ],
         )?;
         Ok(())
     }
@@ -945,6 +1062,13 @@ impl Database {
                         settings.poll_interval_ms = n;
                     }
                 }
+                "active_workspace_id" => {
+                    if let Ok(n) = v.parse() {
+                        settings.active_workspace_id = n;
+                    }
+                }
+                "palette_shortcut" => settings.palette_shortcut = v,
+                "paste_guard_enabled" => settings.paste_guard_enabled = v == "true",
                 _ => {}
             }
         }
@@ -982,6 +1106,9 @@ impl Database {
             ("run_in_background", s.run_in_background.to_string()),
             ("show_notifications", s.show_notifications.to_string()),
             ("poll_interval_ms", s.poll_interval_ms.to_string()),
+            ("active_workspace_id", s.active_workspace_id.to_string()),
+            ("palette_shortcut", s.palette_shortcut.clone()),
+            ("paste_guard_enabled", s.paste_guard_enabled.to_string()),
         ];
 
         for (k, v) in pairs {
@@ -1110,6 +1237,623 @@ impl Database {
             tokens.join(" AND ")
         }
     }
+
+    // --- Workspaces ---
+
+    pub fn list_workspaces(&self, include_archived: bool) -> Result<Vec<Workspace>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let sql = if include_archived {
+            "SELECT id, name, color, is_default, is_temporary, is_archived, retention_days, created_at, updated_at
+             FROM workspaces ORDER BY is_default DESC, is_archived ASC, name ASC"
+        } else {
+            "SELECT id, name, color, is_default, is_temporary, is_archived, retention_days, created_at, updated_at
+             FROM workspaces WHERE is_archived = 0 ORDER BY is_default DESC, name ASC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| {
+            let created_s: String = r.get(7)?;
+            let updated_s: String = r.get(8)?;
+            Ok(Workspace {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                color: r.get(2)?,
+                is_default: r.get::<_, i64>(3)? != 0,
+                is_temporary: r.get::<_, i64>(4)? != 0,
+                is_archived: r.get::<_, i64>(5)? != 0,
+                retention_days: r.get::<_, Option<i64>>(6)?.map(|d| d as u32),
+                created_at: Self::parse_dt(&created_s),
+                updated_at: Self::parse_dt(&updated_s),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn create_workspace(
+        &self,
+        name: &str,
+        color: &str,
+        is_temporary: bool,
+        retention_days: Option<u32>,
+    ) -> Result<i64, StorageError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(StorageError::Custom(
+                "Workspace name cannot be empty".into(),
+            ));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO workspaces (name, color, is_default, is_temporary, is_archived, retention_days, created_at, updated_at)
+             VALUES (?1, ?2, 0, ?3, 0, ?4, ?5, ?5)",
+            params![
+                trimmed,
+                color,
+                if is_temporary { 1 } else { 0 },
+                retention_days.map(|d| d as i64),
+                now
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn rename_workspace(&self, id: i64, new_name: &str) -> Result<(), StorageError> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(StorageError::Custom(
+                "Workspace name cannot be empty".into(),
+            ));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE workspaces SET name = ?1, updated_at = ?2 WHERE id = ?3",
+            params![trimmed, Utc::now().to_rfc3339(), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn archive_workspace(&self, id: i64, archived: bool) -> Result<(), StorageError> {
+        if id == 1 && archived {
+            return Err(StorageError::Custom(
+                "Cannot archive the Default workspace".into(),
+            ));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE workspaces SET is_archived = ?1, updated_at = ?2 WHERE id = ?3",
+            params![if archived { 1 } else { 0 }, Utc::now().to_rfc3339(), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_workspace(
+        &self,
+        id: i64,
+        action: WorkspaceDeleteAction,
+    ) -> Result<(), StorageError> {
+        if id == 1 {
+            return Err(StorageError::Custom(
+                "Cannot delete the Default workspace".into(),
+            ));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        match action {
+            WorkspaceDeleteAction::ArchiveWorkspace => {
+                conn.execute(
+                    "UPDATE workspaces SET is_archived = 1, updated_at = ?1 WHERE id = ?2",
+                    params![Utc::now().to_rfc3339(), id],
+                )?;
+            }
+            WorkspaceDeleteAction::MoveToDefault => {
+                conn.execute(
+                    "UPDATE clipboard_entries SET workspace_id = 1 WHERE workspace_id = ?1",
+                    params![id],
+                )?;
+                conn.execute(
+                    "UPDATE snippets SET workspace_id = 1 WHERE workspace_id = ?1",
+                    params![id],
+                )?;
+                conn.execute(
+                    "UPDATE tags SET workspace_id = 1 WHERE workspace_id = ?1",
+                    params![id],
+                )?;
+                conn.execute("DELETE FROM workspaces WHERE id = ?1", params![id])?;
+            }
+            WorkspaceDeleteAction::DeleteEntries => {
+                conn.execute(
+                    "DELETE FROM clipboard_entries WHERE workspace_id = ?1",
+                    params![id],
+                )?;
+                conn.execute("DELETE FROM snippets WHERE workspace_id = ?1", params![id])?;
+                conn.execute(
+                    "UPDATE tags SET workspace_id = 1 WHERE workspace_id = ?1",
+                    params![id],
+                )?;
+                Self::prune_orphan_images(&conn, &self.image_store)?;
+                conn.execute("DELETE FROM workspaces WHERE id = ?1", params![id])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn assign_entry_workspace(
+        &self,
+        entry_id: i64,
+        workspace_id: i64,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE clipboard_entries SET workspace_id = ?1 WHERE id = ?2",
+            params![workspace_id, entry_id],
+        )?;
+        Ok(())
+    }
+
+    // --- Paste Kits ---
+
+    pub fn list_paste_kits(
+        &self,
+        workspace_id: Option<i64>,
+    ) -> Result<Vec<PasteKit>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let (sql, bind): (&str, Vec<rusqlite::types::Value>) = match workspace_id {
+            Some(ws) => (
+                "SELECT k.id, k.name, k.description, k.workspace_id, k.tags_csv, k.created_at, k.updated_at,
+                        (SELECT COUNT(*) FROM paste_kit_items i WHERE i.kit_id = k.id) AS item_count
+                 FROM paste_kits k WHERE k.workspace_id = ?1 ORDER BY k.updated_at DESC",
+                vec![rusqlite::types::Value::Integer(ws)],
+            ),
+            None => (
+                "SELECT k.id, k.name, k.description, k.workspace_id, k.tags_csv, k.created_at, k.updated_at,
+                        (SELECT COUNT(*) FROM paste_kit_items i WHERE i.kit_id = k.id) AS item_count
+                 FROM paste_kits k ORDER BY k.updated_at DESC",
+                Vec::new(),
+            ),
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind), |r| {
+            let tags_csv: String = r.get(4)?;
+            let created_s: String = r.get(5)?;
+            let updated_s: String = r.get(6)?;
+            Ok(PasteKit {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                workspace_id: r.get(3)?,
+                tags: tags_csv
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                item_count: r.get::<_, i64>(7)? as usize,
+                created_at: Self::parse_dt(&created_s),
+                updated_at: Self::parse_dt(&updated_s),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn get_paste_kit_items(&self, kit_id: i64) -> Result<Vec<PasteKitItem>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, kit_id, position, title, content, source_entry_id, created_at
+             FROM paste_kit_items WHERE kit_id = ?1 ORDER BY position ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![kit_id], |r| {
+            let created_s: String = r.get(6)?;
+            Ok(PasteKitItem {
+                id: r.get(0)?,
+                kit_id: r.get(1)?,
+                position: r.get(2)?,
+                title: r.get(3)?,
+                content: r.get(4)?,
+                source_entry_id: r.get(5)?,
+                created_at: Self::parse_dt(&created_s),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn create_paste_kit(
+        &self,
+        name: &str,
+        description: &str,
+        workspace_id: i64,
+        tags: &[String],
+    ) -> Result<i64, StorageError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(StorageError::Custom(
+                "Paste Kit name cannot be empty".into(),
+            ));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO paste_kits (name, description, workspace_id, tags_csv, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![trimmed, description.trim(), workspace_id, tags.join(", "), now],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn duplicate_paste_kit(&self, kit_id: i64) -> Result<i64, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let (name, desc, ws_id, tags_csv): (String, String, i64, String) = conn.query_row(
+            "SELECT name, description, workspace_id, tags_csv FROM paste_kits WHERE id = ?1",
+            params![kit_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO paste_kits (name, description, workspace_id, tags_csv, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![format!("{} (Copy)", name), desc, ws_id, tags_csv, now],
+        )?;
+        let new_kit_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO paste_kit_items (kit_id, position, title, content, source_entry_id, created_at)
+             SELECT ?1, position, title, content, source_entry_id, ?2
+             FROM paste_kit_items WHERE kit_id = ?3 ORDER BY position ASC",
+            params![new_kit_id, now, kit_id],
+        )?;
+        Ok(new_kit_id)
+    }
+
+    pub fn delete_paste_kit(&self, kit_id: i64) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute("DELETE FROM paste_kits WHERE id = ?1", params![kit_id])?;
+        Ok(())
+    }
+
+    pub fn add_paste_kit_item(
+        &self,
+        kit_id: i64,
+        title: &str,
+        content: &str,
+        source_entry_id: Option<i64>,
+    ) -> Result<i64, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let max_pos: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), 0) FROM paste_kit_items WHERE kit_id = ?1",
+                params![kit_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO paste_kit_items (kit_id, position, title, content, source_entry_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![kit_id, max_pos + 1, title.trim(), content, source_entry_id, now],
+        )?;
+        let item_id = conn.last_insert_rowid();
+        conn.execute(
+            "UPDATE paste_kits SET updated_at = ?1 WHERE id = ?2",
+            params![now, kit_id],
+        )?;
+        Ok(item_id)
+    }
+
+    pub fn update_paste_kit_item(
+        &self,
+        item_id: i64,
+        title: &str,
+        content: &str,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE paste_kit_items SET title = ?1, content = ?2 WHERE id = ?3",
+            params![title.trim(), content, item_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn move_paste_kit_item(
+        &self,
+        kit_id: i64,
+        item_id: i64,
+        move_up: bool,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let cur_pos: i64 = conn.query_row(
+            "SELECT position FROM paste_kit_items WHERE id = ?1 AND kit_id = ?2",
+            params![item_id, kit_id],
+            |r| r.get(0),
+        )?;
+        let neighbor: Option<(i64, i64)> = if move_up {
+            conn.query_row(
+                "SELECT id, position FROM paste_kit_items
+                 WHERE kit_id = ?1 AND position < ?2 ORDER BY position DESC LIMIT 1",
+                params![kit_id, cur_pos],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+        } else {
+            conn.query_row(
+                "SELECT id, position FROM paste_kit_items
+                 WHERE kit_id = ?1 AND position > ?2 ORDER BY position ASC LIMIT 1",
+                params![kit_id, cur_pos],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+        };
+
+        if let Some((other_id, other_pos)) = neighbor {
+            conn.execute(
+                "UPDATE paste_kit_items SET position = ?1 WHERE id = ?2",
+                params![other_pos, item_id],
+            )?;
+            conn.execute(
+                "UPDATE paste_kit_items SET position = ?1 WHERE id = ?2",
+                params![cur_pos, other_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_paste_kit_item(&self, item_id: i64) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "DELETE FROM paste_kit_items WHERE id = ?1",
+            params![item_id],
+        )?;
+        Ok(())
+    }
+
+    // --- Version Groups & History ---
+
+    pub fn list_version_groups(
+        &self,
+        workspace_id: Option<i64>,
+    ) -> Result<Vec<VersionGroup>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let (sql, bind): (&str, Vec<rusqlite::types::Value>) = match workspace_id {
+            Some(ws) => (
+                "SELECT id, title, workspace_id, created_at FROM version_groups WHERE workspace_id = ?1 ORDER BY id DESC",
+                vec![rusqlite::types::Value::Integer(ws)],
+            ),
+            None => (
+                "SELECT id, title, workspace_id, created_at FROM version_groups ORDER BY id DESC",
+                Vec::new(),
+            ),
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind), |r| {
+            let created_s: String = r.get(3)?;
+            Ok(VersionGroup {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                workspace_id: r.get(2)?,
+                created_at: Self::parse_dt(&created_s),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn group_entries_into_version(
+        &self,
+        entry_ids: &[i64],
+        title: &str,
+        workspace_id: i64,
+    ) -> Result<i64, StorageError> {
+        if entry_ids.is_empty() {
+            return Err(StorageError::Custom("No entries to group".into()));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut existing_gid: Option<i64> = None;
+        for &eid in entry_ids {
+            if let Ok(Some(gid)) = conn.query_row(
+                "SELECT version_group_id FROM clipboard_entries WHERE id = ?1",
+                params![eid],
+                |r| r.get::<_, Option<i64>>(0),
+            ) {
+                existing_gid = Some(gid);
+                break;
+            }
+        }
+
+        let group_id = match existing_gid {
+            Some(gid) => gid,
+            None => {
+                conn.execute(
+                    "INSERT INTO version_groups (title, workspace_id, created_at) VALUES (?1, ?2, ?3)",
+                    params![title.trim(), workspace_id, Utc::now().to_rfc3339()],
+                )?;
+                conn.last_insert_rowid()
+            }
+        };
+
+        for &eid in entry_ids {
+            conn.execute(
+                "UPDATE clipboard_entries SET version_group_id = ?1 WHERE id = ?2",
+                params![group_id, eid],
+            )?;
+        }
+        Ok(group_id)
+    }
+
+    pub fn ungroup_entry(&self, entry_id: i64) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE clipboard_entries SET version_group_id = NULL WHERE id = ?1",
+            params![entry_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_version_group(
+        &self,
+        group_id: i64,
+        delete_entries: bool,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        if delete_entries {
+            conn.execute(
+                "DELETE FROM clipboard_entries WHERE version_group_id = ?1",
+                params![group_id],
+            )?;
+            Self::prune_orphan_images(&conn, &self.image_store)?;
+        } else {
+            conn.execute(
+                "UPDATE clipboard_entries SET version_group_id = NULL WHERE version_group_id = ?1",
+                params![group_id],
+            )?;
+        }
+        conn.execute(
+            "DELETE FROM version_groups WHERE id = ?1",
+            params![group_id],
+        )?;
+        Ok(())
+    }
+
+    /// Bounded on-demand search of recent text entries in the same workspace for similarity grouping.
+    pub fn find_recent_text_candidates(
+        &self,
+        exclude_id: i64,
+        workspace_id: i64,
+        limit: usize,
+    ) -> Result<Vec<ClipboardEntry>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT e.id, e.content_type, e.text_content, e.preview_text, e.content_hash,
+                    e.category_id, e.workspace_id, e.folder_id, e.version_group_id, e.source_app, e.is_pinned, e.is_favorite,
+                    e.access_count, e.is_sensitive, e.expires_at, e.created_at, e.updated_at, e.byte_size, e.mime_type,
+                    NULL AS img_id, NULL AS img_hash, NULL AS img_original_path, NULL AS img_thumbnail_path,
+                    NULL AS img_mime_type, NULL AS img_width, NULL AS img_height, NULL AS img_byte_size, NULL AS img_created_at
+             FROM clipboard_entries e
+             WHERE e.id != ?1 AND e.workspace_id = ?2 AND e.content_type IN ('text', 'url') AND length(e.text_content) <= 16384
+             ORDER BY e.updated_at DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![exclude_id, workspace_id, limit as i64],
+            Self::map_entry,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    // Automation Rules
+    pub fn list_automation_rules(&self) -> Result<Vec<AutomationRule>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, enabled, priority, workspace_id, condition_kind, condition_value, action_kind, action_value, created_at
+             FROM automation_rules ORDER BY priority ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let ck: String = r.get(5)?;
+            let ak: String = r.get(7)?;
+            let created_s: String = r.get(9)?;
+            Ok(AutomationRule {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                enabled: r.get::<_, i64>(2)? != 0,
+                priority: r.get(3)?,
+                workspace_id: r.get(4)?,
+                condition_kind: RuleConditionKind::from_str(&ck),
+                condition_value: r.get(6)?,
+                action_kind: RuleActionKind::from_str(&ak),
+                action_value: r.get(8)?,
+                created_at: Self::parse_dt(&created_s),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_automation_rule(
+        &self,
+        name: &str,
+        priority: i32,
+        workspace_id: Option<i64>,
+        condition_kind: RuleConditionKind,
+        condition_value: &str,
+        action_kind: RuleActionKind,
+        action_value: &str,
+    ) -> Result<i64, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO automation_rules (name, enabled, priority, workspace_id, condition_kind, condition_value, action_kind, action_value, created_at)
+             VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                name.trim(),
+                priority,
+                workspace_id,
+                condition_kind.as_str(),
+                condition_value.trim(),
+                action_kind.as_str(),
+                action_value.trim(),
+                now
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn toggle_automation_rule(&self, id: i64, enabled: bool) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE automation_rules SET enabled = ?1 WHERE id = ?2",
+            params![if enabled { 1 } else { 0 }, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_automation_rule(&self, id: i64) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute("DELETE FROM automation_rules WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn reset_default_automation_rules(
+        &self,
+        defaults: &[AutomationRule],
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute("DELETE FROM automation_rules", [])?;
+        let now = Utc::now().to_rfc3339();
+        for r in defaults {
+            conn.execute(
+                "INSERT INTO automation_rules (name, enabled, priority, workspace_id, condition_kind, condition_value, action_kind, action_value, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    r.name,
+                    if r.enabled { 1 } else { 0 },
+                    r.priority,
+                    r.workspace_id,
+                    r.condition_kind.as_str(),
+                    r.condition_value,
+                    r.action_kind.as_str(),
+                    r.action_value,
+                    now
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn get_daily_activity(&self, days: usize) -> Result<Vec<(String, usize)>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let cutoff = (Utc::now() - Duration::days(days as i64)).to_rfc3339();
+        let mut stmt = conn.prepare(
+            "SELECT substr(updated_at, 1, 10) AS day, COUNT(*)
+             FROM clipboard_entries
+             WHERE datetime(updated_at) >= datetime(?1)
+             GROUP BY day
+             ORDER BY day DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![cutoff, days as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
 }
 
 #[cfg(test)]
@@ -1191,10 +1935,10 @@ mod tests {
         let bytes = buf.into_inner();
 
         let e1 = db
-            .insert_image_entry(&bytes, "image/png", Some("gnome-screenshot"))
+            .insert_image_entry(&bytes, "image/png", Some("gnome-screenshot"), 1)
             .unwrap();
         let e2 = db
-            .insert_image_entry(&bytes, "image/png", Some("flameshot"))
+            .insert_image_entry(&bytes, "image/png", Some("flameshot"), 1)
             .unwrap();
         assert_eq!(e1, e2);
 
@@ -1247,16 +1991,198 @@ mod tests {
                 None,
                 DuplicateHandling::Ignore,
                 false,
+                1,
             )
             .unwrap();
         assert!(dup_ignored.is_none());
 
         let sid = db
-            .create_snippet("Greeting", "Hello team!", None, &["email".to_string()])
+            .create_snippet(
+                "Greeting",
+                "Hello team!",
+                None,
+                &["email".to_string()],
+                1,
+                ";hi",
+            )
             .unwrap();
-        assert_eq!(db.list_snippets(None).unwrap().len(), 1);
+        let snips = db.list_snippets(None, Some(1)).unwrap();
+        assert_eq!(snips.len(), 1);
+        assert_eq!(snips[0].abbreviation, ";hi");
         db.delete_snippet(sid).unwrap();
-        assert_eq!(db.list_snippets(None).unwrap().len(), 0);
+        assert_eq!(db.list_snippets(None, Some(1)).unwrap().len(), 0);
+
+        let rid = db
+            .create_automation_rule(
+                "Pin SQL",
+                10,
+                None,
+                RuleConditionKind::Contains,
+                "SELECT",
+                RuleActionKind::Pin,
+                "",
+            )
+            .unwrap();
+        assert_eq!(db.list_automation_rules().unwrap().len(), 1);
+        db.toggle_automation_rule(rid, false).unwrap();
+        assert!(!db.list_automation_rules().unwrap()[0].enabled);
+        db.delete_automation_rule(rid).unwrap();
+        assert!(db.list_automation_rules().unwrap().is_empty());
+
+        let exp_id = db
+            .insert_text_entry(ContentType::Text, "Temporary secret", "text/plain", None)
+            .unwrap();
+        db.set_entry_expiry(exp_id, Some(Utc::now() - Duration::seconds(5)))
+            .unwrap();
+        assert_eq!(db.purge_expired_entries().unwrap(), 1);
+        assert!(db.get_entry(exp_id).unwrap().is_none());
+
+        let daily = db.get_daily_activity(7).unwrap();
+        assert!(!daily.is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_scale_search_latency() {
+        let (db, dir) = temp_db();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+            let now = Utc::now().to_rfc3339();
+            let mut stmt = conn
+                .prepare(
+                    "INSERT INTO clipboard_entries
+                     (content_type, text_content, preview_text, content_hash, workspace_id, created_at, updated_at, byte_size, mime_type)
+                     VALUES ('text', ?1, ?2, ?3, 1, ?4, ?4, 48, 'text/plain')",
+                )
+                .unwrap();
+            for i in 0..10_000 {
+                let txt = format!(
+                    "Benchmark entry #{} rust clipcraft query token_{}",
+                    i,
+                    i % 17
+                );
+                let hash = format!("bench_hash_{}", i);
+                stmt.execute(params![txt, txt, hash, now]).unwrap();
+            }
+            drop(stmt);
+            conn.execute_batch("COMMIT;").unwrap();
+        }
+
+        let start = std::time::Instant::now();
+        let results = db
+            .query_entries(&SearchQuery {
+                text: "token_5".to_string(),
+                workspace_id: Some(1),
+                limit: 25,
+                ..Default::default()
+            })
+            .unwrap();
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert!(!results.is_empty());
+        assert!(
+            elapsed_ms < 250.0,
+            "FTS5 10k search too slow: {:.2}ms",
+            elapsed_ms
+        );
+        println!("BENCH_10K_FTS5_MS={:.2}", elapsed_ms);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_workspaces_paste_kits_and_version_groups() {
+        let (db, dir) = temp_db();
+        let dev_ws = db
+            .create_workspace("Development", "#A9C5FF", false, Some(90))
+            .unwrap();
+        let ws_list = db.list_workspaces(false).unwrap();
+        assert!(ws_list
+            .iter()
+            .any(|w| w.id == dev_ws && w.name == "Development"));
+
+        let e1 = db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "Install dependencies",
+                "text/plain",
+                None,
+                DuplicateHandling::UpdateTimestamp,
+                false,
+                dev_ws,
+            )
+            .unwrap()
+            .unwrap();
+        let e2 = db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "Install dependencies using DNF",
+                "text/plain",
+                None,
+                DuplicateHandling::UpdateTimestamp,
+                false,
+                dev_ws,
+            )
+            .unwrap()
+            .unwrap();
+
+        let dev_entries = db
+            .query_entries(&SearchQuery {
+                workspace_id: Some(dev_ws),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(dev_entries.len(), 2);
+
+        let default_entries = db
+            .query_entries(&SearchQuery {
+                workspace_id: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(default_entries.len(), 0);
+
+        // Version grouping
+        let gid = db
+            .group_entries_into_version(&[e1, e2], "Install docs", dev_ws)
+            .unwrap();
+        let grouped = db
+            .query_entries(&SearchQuery {
+                version_group_id: Some(gid),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(grouped.len(), 2);
+
+        // Paste Kit ordering + duplication
+        let kit_id = db
+            .create_paste_kit("Job Application", "Bio and links", dev_ws, &["work".into()])
+            .unwrap();
+        let k1 = db
+            .add_paste_kit_item(kit_id, "Intro", "Hi, I am...", Some(e1))
+            .unwrap();
+        let k2 = db
+            .add_paste_kit_item(kit_id, "GitHub", "https://github.com/...", None)
+            .unwrap();
+        db.move_paste_kit_item(kit_id, k2, true).unwrap();
+        let items = db.get_paste_kit_items(kit_id).unwrap();
+        assert_eq!(items[0].id, k2);
+        assert_eq!(items[1].id, k1);
+
+        let dup_kit = db.duplicate_paste_kit(kit_id).unwrap();
+        assert_eq!(db.get_paste_kit_items(dup_kit).unwrap().len(), 2);
+
+        // Delete workspace moves entries to Default
+        db.delete_workspace(dev_ws, WorkspaceDeleteAction::MoveToDefault)
+            .unwrap();
+        let moved = db
+            .query_entries(&SearchQuery {
+                workspace_id: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(moved.len(), 2);
 
         let _ = std::fs::remove_dir_all(dir);
     }

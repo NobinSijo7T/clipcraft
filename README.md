@@ -58,11 +58,13 @@ After installation, launch **ClipCraft** from the Fedora application launcher or
 ## Expanded Features & Performance Architecture
 
 - **Quick Clipboard Popup**: Launch `clipcraft --popup` (or via global shortcut) for a compact `560×440` search-and-paste window with `↑`/`↓`/`Enter`/`Esc` keyboard navigation.
-- **Folders, Tags & Snippets**: Organize clips into custom folders (deleting a folder keeps entries intact via `ON DELETE SET NULL`) and multi-tags, plus reusable local snippets/templates.
-- **Code & URL Previews + Text Transforms**: Lightweight local code language detection (`<= 32 KB` entries), explicit on-click URL `<title>` preview, and non-destructive text transforms (uppercase, lowercase, capitalize, trim, drop blank lines, sort lines).
-- **Backup, Export & Import**: Atomic JSON export/import (with optional base64 images) and safe SQLite `Backup` API backup/restore that refuses to silently overwrite existing files.
-- **Performance**: Adaptive clipboard polling backoff (500ms active -> up to 2000ms idle), bounded 64-entry thumbnail cache, 180ms debounced FTS5 search, and 60-item SQLite `LIMIT`/`OFFSET` pagination.
-- **Database Encryption Note**: Optional SQLCipher encryption is not enabled by default because storing an encryption key next to the database provides weak security; full-disk encryption (LUKS on Fedora) or OS Secret Service keyring integration is recommended for at-rest protection.
+- **Project Workspaces & Paste Kits**: Organize history into isolated workspaces (create, rename, archive, safe delete, custom retention, workspace export) and execute multi-step reusable **Paste Kits** with next/previous/pause/reset controls.
+- **Clipboard Version Diffs & Developer Inspector**: Group similar text clips into revision groups with line-by-line diffing, plus inspect JSON/XML/SQL/Markdown/HTML (sanitized)/CSV/HEX colors, URL/Base64/escape tools, file metadata, and `Ctrl+K` Command Palette.
+- **Terminal Paste Guard, Automation Rules & Text Expansion**: Multiline/destructive shell warning modal, priority-ordered rule engine (workspace routing, URL tracking cleanup, regex flagging), and snippet abbreviations.
+- **Timeline, Expiring Entries & Screenshot Redaction**: Chronological Timeline view, auto-expiring timers, non-destructive SQLite snapshots, and pixelate/blur/solid-box screenshot redaction with Undo/Redo.
+- **Native CLI**: `clipcraft status`, `list`, `search`, `copy`, `pin`/`unpin`, `pause`/`resume`, `workspace list|switch`, `kit list|show`, and `export` with `--json` support.
+- **Folders, Tags & Snippets**: Organize clips into custom folders (deleting a folder keeps entries intact via `ON DELETE SET NULL`) and multi-tags, plus reusable local snippets/templates with abbreviations.
+- **Database & Network Security Note**: Optional SQLCipher encryption is not enabled by default (full-disk LUKS encryption is recommended). Local network clipboard transfer is intentionally disabled until encrypted TLS/AEAD transport and authenticated device pairing are available — ClipCraft keeps 100% of clipboard data local and never exposes plaintext LAN listeners.
 
 ## Verification Commands
 

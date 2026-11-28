@@ -174,15 +174,17 @@ impl ClipboardAdapter for WaylandAdapter {
     }
 
     fn write(&self, payload: &ClipboardPayload) -> Result<(), ClipboardError> {
-        let (mime, bytes): (&str, &[u8]) = match payload {
-            ClipboardPayload::Text { text, .. } => ("text/plain;charset=utf-8", text.as_bytes()),
-            ClipboardPayload::Files { uris, .. } => ("text/uri-list", uris.as_bytes()),
-            ClipboardPayload::Image { bytes, mime } => (mime.as_str(), bytes.as_slice()),
+        let (mime_opt, bytes): (Option<&str>, &[u8]) = match payload {
+            ClipboardPayload::Text { text, .. } => (None, text.as_bytes()),
+            ClipboardPayload::Files { uris, .. } => (Some("text/uri-list"), uris.as_bytes()),
+            ClipboardPayload::Image { bytes, mime } => (Some(mime.as_str()), bytes.as_slice()),
         };
 
-        let mut child = Command::new("wl-copy")
-            .arg("--type")
-            .arg(mime)
+        let mut cmd = Command::new("wl-copy");
+        if let Some(mime) = mime_opt {
+            cmd.arg("--type").arg(mime);
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

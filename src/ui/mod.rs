@@ -1,14 +1,20 @@
 pub mod app;
 pub mod cards;
+pub mod command_palette;
 pub mod dashboard;
+pub mod paste_guard_modal;
+pub mod paste_kits;
 pub mod popup;
 pub mod preview_modal;
+pub mod rules;
 pub mod search_bar;
 pub mod settings;
 pub mod shortcuts_ui;
 pub mod sidebar;
 pub mod snippets;
 pub mod stats;
+pub mod timeline;
+pub mod versions;
 
 pub use app::ClipCraftUi;
 pub use popup::QuickPopupUi;

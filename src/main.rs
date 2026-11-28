@@ -1,4 +1,5 @@
 mod app;
+mod cli;
 mod clipboard;
 mod models;
 mod storage;
@@ -16,12 +17,16 @@ fn main() {
     std::env::set_var("MALLOC_ARENA_MAX", "2");
 
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
         )
         .init();
 
     let args: Vec<String> = std::env::args().collect();
+    if let Some(exit_code) = cli::handle_cli_if_requested(&args) {
+        std::process::exit(exit_code);
+    }
     let background_mode = args
         .iter()
         .any(|a| a == "--background" || a == "--minimized");

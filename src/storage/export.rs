@@ -53,6 +53,7 @@ pub fn export_to_file(
     dest_path: &Path,
     include_images: bool,
     allow_overwrite: bool,
+    workspace_id: Option<i64>,
 ) -> Result<ExportSummary, String> {
     if dest_path.exists() && !allow_overwrite {
         return Err(format!(
@@ -63,7 +64,9 @@ pub fn export_to_file(
 
     let folders = db.list_folders().map_err(|e| e.to_string())?;
     let tags = db.list_tags().map_err(|e| e.to_string())?;
-    let snippets = db.list_snippets(None).map_err(|e| e.to_string())?;
+    let snippets = db
+        .list_snippets(None, workspace_id)
+        .map_err(|e| e.to_string())?;
 
     let folder_map: HashMap<i64, String> = folders.iter().map(|f| (f.id, f.name.clone())).collect();
 
@@ -73,6 +76,7 @@ pub fn export_to_file(
     loop {
         let page = db
             .query_entries(&SearchQuery {
+                workspace_id,
                 limit: page_size,
                 offset,
                 ..Default::default()
@@ -195,8 +199,20 @@ pub fn import_from_file(db: &Database, src_path: &Path) -> Result<ImportSummary,
     let mut summary = ImportSummary::default();
 
     for s in &bundle.snippets {
+        let ws = if s.workspace_id > 0 {
+            s.workspace_id
+        } else {
+            1
+        };
         if db
-            .create_snippet(&s.name, &s.content, s.folder_id, &s.tags)
+            .create_snippet(
+                &s.name,
+                &s.content,
+                s.folder_id,
+                &s.tags,
+                ws,
+                &s.abbreviation,
+            )
             .is_ok()
         {
             summary.snippets_imported += 1;
@@ -204,30 +220,32 @@ pub fn import_from_file(db: &Database, src_path: &Path) -> Result<ImportSummary,
     }
 
     for item in bundle.entries {
-        let entry_id_res: Result<Option<i64>, StorageError> =
-            if item.content_type == ContentType::Image {
-                if let Some(b64) = &item.image_base64 {
-                    if let Ok(bytes) = STANDARD.decode(b64) {
-                        db.insert_image_entry(&bytes, &item.mime_type, item.source_app.as_deref())
-                            .map(Some)
-                    } else {
-                        Ok(None)
-                    }
+        let entry_id_res: Result<Option<i64>, StorageError> = if item.content_type
+            == ContentType::Image
+        {
+            if let Some(b64) = &item.image_base64 {
+                if let Ok(bytes) = STANDARD.decode(b64) {
+                    db.insert_image_entry(&bytes, &item.mime_type, item.source_app.as_deref(), 1)
+                        .map(Some)
                 } else {
                     Ok(None)
                 }
-            } else if let Some(text) = &item.text_content {
-                db.insert_text_entry_with_options(
-                    item.content_type,
-                    text,
-                    &item.mime_type,
-                    item.source_app.as_deref(),
-                    DuplicateHandling::Ignore,
-                    false,
-                )
             } else {
                 Ok(None)
-            };
+            }
+        } else if let Some(text) = &item.text_content {
+            db.insert_text_entry_with_options(
+                item.content_type,
+                text,
+                &item.mime_type,
+                item.source_app.as_deref(),
+                DuplicateHandling::Ignore,
+                false,
+                1,
+            )
+        } else {
+            Ok(None)
+        };
 
         match entry_id_res {
             Ok(Some(eid)) => {
