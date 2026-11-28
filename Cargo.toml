@@ -1,0 +1,36 @@
+[package]
+name = "clipcraft"
+version = "0.1.0"
+edition = "2021"
+authors = ["ClipCraft Contributors"]
+description = "A polished, Craft-inspired Linux desktop clipboard manager built with Rust and Dioxus"
+license = "MIT"
+readme = "README.md"
+
+[dependencies]
+dioxus = { version = "0.6", features = ["desktop"] }
+gtk = "0.18"
+gdk = "0.18"
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
+base64 = "0.22"
+directories = "5"
+regex = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
+url = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

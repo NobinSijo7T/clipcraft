@@ -1,0 +1,152 @@
+use crate::app::transforms::{detect_code_language, extract_url_domain};
+use crate::app::AppService;
+use crate::models::{ClipboardEntry, ContentType};
+use crate::ui::{format_bytes, format_relative_time};
+use dioxus::prelude::*;
+
+#[component]
+pub fn ClipboardCard(
+    entry: ClipboardEntry,
+    is_selected: bool,
+    on_copy: EventHandler<i64>,
+    on_pin: EventHandler<i64>,
+    on_favorite: EventHandler<i64>,
+    on_preview: EventHandler<ClipboardEntry>,
+    on_delete: EventHandler<i64>,
+) -> Element {
+    let service = use_context::<AppService>();
+
+    let badge_class = match entry.content_type {
+        ContentType::Text => "type-badge badge-text",
+        ContentType::Url => "type-badge badge-url",
+        ContentType::Image => "type-badge badge-image",
+        ContentType::File => "type-badge badge-file",
+    };
+
+    let rel_time = format_relative_time(entry.updated_at);
+    let source_label = entry
+        .source_app
+        .clone()
+        .unwrap_or_else(|| "System".to_string());
+
+    let entry_id = entry.id;
+    let preview_entry = entry.clone();
+    let preview_entry2 = entry.clone();
+    let preview_entry3 = entry.clone();
+
+    let thumb_uri = entry
+        .image
+        .as_ref()
+        .and_then(|img| service.get_cached_thumbnail_uri(&img.thumbnail_path));
+
+    let code_lang = if entry.content_type == ContentType::Text {
+        entry.text_content.as_deref().and_then(detect_code_language)
+    } else {
+        None
+    };
+
+    let url_domain = if entry.content_type == ContentType::Url {
+        entry.text_content.as_deref().and_then(extract_url_domain)
+    } else {
+        None
+    };
+
+    rsx! {
+        div { class: if is_selected { "clip-card is-selected" } else { "clip-card" },
+            div { class: "card-top",
+                div { style: "display: flex; align-items: center; gap: 6px; flex-wrap: wrap;",
+                    span { class: "{badge_class}", "{entry.content_type.label()}" }
+                    if let Some(lang) = code_lang {
+                        span { class: "code-lang-pill", "{lang}" }
+                    }
+                    if entry.is_sensitive {
+                        span { class: "sensitive-badge", "Sensitive" }
+                    }
+                }
+                span { class: "card-meta", "{source_label} · {rel_time}" }
+            }
+
+            if let Some(img) = &entry.image {
+                div {
+                    class: "card-thumb-wrap",
+                    onclick: move |_| on_preview.call(preview_entry.clone()),
+                    if let Some(uri) = thumb_uri {
+                        img {
+                            class: "card-thumb",
+                            src: "{uri}",
+                            alt: "Clipboard image",
+                        }
+                    } else {
+                        div { style: "padding: 18px; text-align: center; font-size: 12px; color: var(--text-secondary);",
+                            "Image file missing"
+                        }
+                    }
+                    div { class: "card-img-info",
+                        span { "{img.width} × {img.height}" }
+                        span { "{format_bytes(img.byte_size)}" }
+                    }
+                }
+            } else if code_lang.is_some() {
+                div {
+                    class: "card-body card-code",
+                    onclick: move |_| on_preview.call(preview_entry2.clone()),
+                    "{entry.preview_text}"
+                }
+            } else {
+                div {
+                    class: if entry.content_type == ContentType::Url { "card-body card-url" } else { "card-body" },
+                    onclick: move |_| on_preview.call(preview_entry2.clone()),
+                    if let Some(dom) = url_domain {
+                        div { style: "font-size: 11.5px; color: var(--text-secondary); margin-bottom: 3px; text-decoration: none;",
+                            "{dom}"
+                        }
+                    }
+                    "{entry.preview_text}"
+                }
+            }
+
+            if !entry.tags.is_empty() {
+                div { class: "tag-row",
+                    for t in &entry.tags {
+                        span { class: "tag-pill", key: "ctag-{t.id}", "#{t.name}" }
+                    }
+                }
+            }
+
+            div { class: "card-actions",
+                div { class: "action-group",
+                    button {
+                        class: "btn btn-primary",
+                        onclick: move |_| on_copy.call(entry_id),
+                        "Copy"
+                    }
+                    button {
+                        class: if entry.is_pinned { "btn-icon is-active" } else { "btn-icon" },
+                        title: if entry.is_pinned { "Unpin" } else { "Pin" },
+                        onclick: move |_| on_pin.call(entry_id),
+                        if entry.is_pinned { "Pinned" } else { "Pin" }
+                    }
+                    button {
+                        class: if entry.is_favorite { "btn-icon is-active" } else { "btn-icon" },
+                        title: if entry.is_favorite { "Remove favorite" } else { "Favorite" },
+                        onclick: move |_| on_favorite.call(entry_id),
+                        if entry.is_favorite { "★" } else { "☆" }
+                    }
+                }
+
+                div { class: "action-group",
+                    button {
+                        class: "btn-icon",
+                        onclick: move |_| on_preview.call(preview_entry3.clone()),
+                        "View"
+                    }
+                    button {
+                        class: "btn-icon",
+                        onclick: move |_| on_delete.call(entry_id),
+                        "Delete"
+                    }
+                }
+            }
+        }
+    }
+}

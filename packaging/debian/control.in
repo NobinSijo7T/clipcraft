@@ -1,0 +1,13 @@
+Package: @NAME@
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: @ARCH@
+Maintainer: ClipCraft Contributors <dev@clipcraft.local>
+Installed-Size: @INSTALLED_SIZE@
+Depends: libc6, libgcc-s1, libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0, libsoup-3.0-0 | libsoup3.0-0, libjavascriptcoregtk-4.1-0, libxdo3, wl-clipboard, libnotify-bin, hicolor-icon-theme
+Homepage: https://github.com/clipcraft/clipcraft
+Description: @DESCRIPTION@
+ ClipCraft is a native Rust desktop clipboard manager for Linux
+ supporting Wayland and X11, SQLite FTS5 full-text search, image and
+ screenshot management, pinning, favorites, snippets, and privacy controls.

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ClipCraft
+GenericName=Clipboard Manager
+Comment=Polished Craft-inspired clipboard manager for Wayland and X11
+Exec=clipcraft
+Icon=clipcraft
+Terminal=false
+Categories=Utility;GTK;
+Keywords=clipboard;history;paste;screenshot;notes;
+StartupNotify=true
+StartupWMClass=clipcraft

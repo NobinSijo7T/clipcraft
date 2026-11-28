@@ -1,0 +1,8 @@
+/target/
+/dist/
+*.rpm
+*.deb
+*.db
+*.db-wal
+*.db-shm
+*.rs.bk
