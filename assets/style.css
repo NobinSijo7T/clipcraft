@@ -90,6 +90,7 @@
   --radius-lg: var(--radius-glass);
 
   --shadow-glass: 0px 2px 6px 0px rgba(0, 0, 0, 0.15);
+  --shadow-row: 0px 1px 1px 0px rgba(0, 0, 0, 0.04);
   --shadow-sheet: 0px 1px 1px 0px rgba(0, 0, 0, 0.08), 0px 4px 5px 0px rgba(0, 0, 0, 0.08);
   --shadow-rim: 0px 2px 2px 0px rgba(0, 0, 0, 0.06), 0px 0px 0px 5px rgba(0, 0, 0, 0.04);
   --shadow-lg: 0px 10px 15px -3px rgba(0, 0, 0, 0.1), 0px 4px 6px -4px rgba(0, 0, 0, 0.1);
@@ -1260,7 +1261,7 @@ textarea:focus-visible,
   margin-top: 4px;
 }
 
-/* Quick Popup Window */
+/* Quick Popup Window (DESIGN.md Double Frame + Compact Hardware Bar) */
 .popup-shell {
   display: flex;
   flex-direction: column;
@@ -1268,12 +1269,98 @@ textarea:focus-visible,
   width: 100%;
   background-color: var(--color-canvas);
   color: var(--color-ink);
-  padding: 14px;
+  padding: 16px 18px 14px;
   gap: 10px;
+}
+
+.popup-shell .horizon-stripes {
+  margin-top: 0;
+  flex-shrink: 0;
+}
+
+.popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.popup-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.popup-title {
+  font-family: var(--font-display);
+  font-size: 27px;
+  font-weight: 400;
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+  font-feature-settings: "liga" 0;
+  color: var(--color-ink);
+}
+
+.popup-search-box {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 42px;
+  padding: 0 12px;
+  background-color: var(--color-frame-wash);
+  border: 1px solid var(--color-field-edge);
+  border-radius: var(--radius-control);
+  transition: border-color var(--dur-micro) var(--ease-standard), background-color var(--dur-micro) var(--ease-standard);
+}
+
+.popup-search-box:focus-within {
+  border-color: var(--color-sky);
+  background-color: var(--color-white);
+  outline: 2px solid var(--color-sky);
+  outline-offset: 1px;
+}
+
+.popup-search-icon {
+  color: var(--color-muted);
+  flex-shrink: 0;
+}
+
+.popup-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-ink);
+  font-size: 14.5px;
+  font-weight: 500;
+}
+
+.popup-search-input:focus-visible {
+  outline: none;
+}
+
+.popup-search-input::placeholder {
+  color: var(--color-subtle);
+}
+
+.popup-frame {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--color-tray-wash);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-glass);
+  padding: 6px;
 }
 
 .popup-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1281,21 +1368,48 @@ textarea:focus-visible,
 }
 
 .popup-item {
-  padding: 10px 12px;
+  flex-shrink: 0;
+  min-height: 42px;
+  padding: 8px 12px;
   border-radius: var(--radius-control);
   background-color: var(--color-white);
   border: 1px solid var(--color-rule);
+  box-shadow: var(--shadow-row);
   cursor: pointer;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
+  transition: background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard);
 }
 
-.popup-item.selected,
 .popup-item:hover {
+  border-color: var(--color-rule-strong);
+  background-color: var(--color-frame-wash);
+}
+
+.popup-item.selected {
   border-color: var(--color-sky);
   background-color: var(--color-mint-wash);
+}
+
+.popup-item-idx {
+  min-width: 18px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted);
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.popup-item-thumb {
+  width: 44px;
+  height: 32px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--color-rule);
+  background-color: var(--color-frame-wash);
+  flex-shrink: 0;
+  display: block;
 }
 
 .popup-item-text {
@@ -1304,7 +1418,37 @@ textarea:focus-visible,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 13.5px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.popup-item-action {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-capsule);
+  background-color: var(--color-button);
+  color: var(--color-button-ink);
+  flex-shrink: 0;
+}
+
+.popup-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.popup-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-muted);
 }
 
 /* Shortcut Keycaps & Capture */
