@@ -1,6 +1,7 @@
 use crate::models::{ClipboardEntry, ViewMode};
 use crate::ui::cards::ClipboardCard;
 use crate::ui::sidebar::NavSection;
+use crate::ui::{HorizonStripes, PixelSproutMark};
 use dioxus::prelude::*;
 
 #[component]
@@ -114,8 +115,9 @@ pub fn Dashboard(
 
             if !has_regular && (!show_split_pinned || !has_pinned) {
                 div { class: "empty-state",
+                    PixelSproutMark {}
                     h3 { "No clipboard items here yet" }
-                    p { "Copy text, links, files, or take a screenshot and it will appear here automatically." }
+                    p { "Copy text, links, files, or capture a screenshot and it will appear here automatically." }
                 }
             } else if has_regular {
                 div { class: "{container_class}",
@@ -143,6 +145,8 @@ pub fn Dashboard(
                     }
                 }
             }
+
+            HorizonStripes {}
         }
     }
 }

@@ -2,8 +2,6 @@ use crate::app::AppService;
 use crate::models::{SearchQuery, SortOrder};
 use dioxus::prelude::*;
 
-const STYLE_CSS: &str = include_str!("../../assets/style.css");
-
 fn close_popup() {
     std::process::exit(0);
 }
@@ -33,7 +31,7 @@ pub fn QuickPopupUi() -> Element {
     let entries_enter = entries.clone();
 
     rsx! {
-        style { "{STYLE_CSS}" }
+        style { "{crate::ui::compiled_stylesheet()}" }
         div {
             class: "popup-shell",
             "data-theme": "{theme_attr}",

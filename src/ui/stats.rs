@@ -1,5 +1,5 @@
 use crate::models::HistoryStats;
-use crate::ui::format_bytes;
+use crate::ui::{format_bytes, HorizonStripes};
 use dioxus::prelude::*;
 
 #[component]
@@ -21,7 +21,7 @@ pub fn StatsView(
             div { class: "editorial-header",
                 div {
                     h1 { class: "editorial-title", "Clipboard Statistics" }
-                    p { class: "editorial-subtitle", "Computed on demand from local SQLite indexes ({backend_name} · {workspace_count} workspaces)." }
+                    p { class: "editorial-subtitle", "Computed locally via {backend_name} across {workspace_count} workspaces." }
                 }
             }
 
@@ -83,6 +83,8 @@ pub fn StatsView(
                     }
                 }
             }
+
+            HorizonStripes {}
         }
     }
 }

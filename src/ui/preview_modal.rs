@@ -130,8 +130,10 @@ pub fn PreviewModal(
                                 span { class: "sensitive-badge", "Sensitive" }
                             }
                         }
-                        div { class: "setting-desc",
-                            "Captured {created_str} · {format_bytes(entry.byte_size)} · Used {entry.access_count}×"
+                        div { class: "setting-desc", style: "display: flex; gap: 12px; flex-wrap: wrap;",
+                            span { "Captured {created_str}" }
+                            span { "{format_bytes(entry.byte_size)}" }
+                            span { "Used {entry.access_count} times" }
                         }
                     }
                     div { class: "action-group",
@@ -315,8 +317,10 @@ pub fn PreviewModal(
                             let can_redo = !redact_redo.read().is_empty();
                             rsx! {
                                 div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;",
-                                    span { class: "setting-desc",
-                                        "{img.width} × {img.height} · {img.mime_type} · {format_bytes(img.byte_size)}"
+                                    span { class: "setting-desc", style: "display: flex; gap: 10px;",
+                                        span { "{img.width} × {img.height}" }
+                                        span { "{img.mime_type}" }
+                                        span { "{format_bytes(img.byte_size)}" }
                                     }
                                     button {
                                         class: if *redact_open.read() { "btn btn-primary" } else { "btn" },
@@ -680,7 +684,7 @@ pub fn PreviewModal(
                                             div { class: "color-swatch", style: "background: {hex_norm};" }
                                             div {
                                                 div { strong { "{hex_norm}" } }
-                                                div { class: "setting-desc", "{rgb_str} · {rgba_str}" }
+                                                div { class: "setting-desc", "{rgb_str} / {rgba_str}" }
                                                 div { style: "display: flex; gap: 6px; margin-top: 8px;",
                                                     button {
                                                         class: "btn",

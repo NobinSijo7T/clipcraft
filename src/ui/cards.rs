@@ -2,7 +2,7 @@ use crate::app::file_inspect::parse_file_uris;
 use crate::app::transforms::{detect_code_language, extract_url_domain};
 use crate::app::AppService;
 use crate::models::{ClipboardEntry, ContentType};
-use crate::ui::{format_bytes, format_relative_time};
+use crate::ui::{format_bytes, format_relative_time, ChevronCapsule};
 use dioxus::prelude::*;
 
 #[component]
@@ -90,7 +90,10 @@ pub fn ClipboardCard(
                         span { class: "sensitive-badge", "Sensitive" }
                     }
                 }
-                span { class: "card-meta", "{source_label} · {rel_time}" }
+                div { class: "card-meta",
+                    span { "{source_label}" }
+                    span { "{rel_time}" }
+                }
             }
 
             if let Some(img) = &entry.image {
@@ -120,9 +123,31 @@ pub fn ClipboardCard(
                     for f in inspected_files.iter().take(3) {
                         div {
                             key: "cf-{f.file_name}",
-                            style: "display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; margin-bottom: 3px;",
-                            span { style: "font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;",
-                                if f.is_dir { "📁 {f.file_name}" } else { "📄 {f.file_name}" }
+                            style: "display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 4px;",
+                            span { style: "display: inline-flex; align-items: center; gap: 6px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;",
+                                svg {
+                                    "aria-hidden": "true",
+                                    width: "14",
+                                    height: "14",
+                                    view_box: "0 0 16 16",
+                                    fill: "none",
+                                    if f.is_dir {
+                                        path {
+                                            d: "M1.5 3.5h4.5l1.5 1.5h7v7.5h-13z",
+                                            stroke: "currentColor",
+                                            stroke_width: "1.4",
+                                            stroke_linejoin: "round",
+                                        }
+                                    } else {
+                                        path {
+                                            d: "M3.5 2h6l3 3v9h-9z",
+                                            stroke: "currentColor",
+                                            stroke_width: "1.4",
+                                            stroke_linejoin: "round",
+                                        }
+                                    }
+                                }
+                                "{f.file_name}"
                             }
                             span { class: "card-meta",
                                 if let Some(sz) = f.byte_size {
@@ -171,7 +196,8 @@ pub fn ClipboardCard(
                     button {
                         class: "btn btn-primary",
                         onclick: move |_| on_copy.call(entry_id),
-                        "Copy"
+                        span { "Copy" }
+                        ChevronCapsule {}
                     }
                     button {
                         class: if entry.is_pinned { "btn-icon is-active" } else { "btn-icon" },
@@ -183,7 +209,7 @@ pub fn ClipboardCard(
                         class: if entry.is_favorite { "btn-icon is-active" } else { "btn-icon" },
                         title: if entry.is_favorite { "Remove favorite" } else { "Favorite" },
                         onclick: move |_| on_favorite.call(entry_id),
-                        if entry.is_favorite { "★" } else { "☆" }
+                        if entry.is_favorite { "Starred" } else { "Star" }
                     }
                 }
 

@@ -272,7 +272,7 @@ pub fn PasteKitsView(
                                     key: "kitem-{iid}",
                                     class: if is_active { "clip-card is-selected" } else { "clip-card" },
                                     div { class: "card-top",
-                                        strong { "#{idx + 1} · {item.title}" }
+                                        strong { "#{idx + 1}. {item.title}" }
                                         div { class: "action-group",
                                             button {
                                                 class: "btn btn-primary",

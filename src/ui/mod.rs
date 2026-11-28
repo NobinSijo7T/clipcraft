@@ -20,7 +20,119 @@ pub use app::ClipCraftUi;
 pub use popup::QuickPopupUi;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use dioxus::prelude::*;
 use std::fs;
+use std::sync::OnceLock;
+
+const FONT_MONDWEST_OTF: &[u8] = include_bytes!("../../assets/fonts/PPMondwest-Regular.otf");
+const FONT_JACQUARD_TTF: &[u8] = include_bytes!("../../assets/fonts/Jacquard12-Regular.ttf");
+const FONT_ALBERTSANS_TTF: &[u8] =
+    include_bytes!("../../assets/fonts/AlbertSans-VariableFont_wght.ttf");
+const FONT_INTER_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-VariableFont_opsz,wght.ttf");
+const BASE_STYLE_CSS: &str = include_str!("../../assets/style.css");
+
+static COMPILED_CSS: OnceLock<String> = OnceLock::new();
+
+/// Returns CSS with all four `DESIGN.md` font faces embedded as base64 `@font-face` rules
+/// so WebKitGTK renders offline identically in development and packaged RPM/DEB installs.
+pub fn compiled_stylesheet() -> &'static str {
+    COMPILED_CSS.get_or_init(|| {
+        let mw_b64 = STANDARD.encode(FONT_MONDWEST_OTF);
+        let jq_b64 = STANDARD.encode(FONT_JACQUARD_TTF);
+        let af_b64 = STANDARD.encode(FONT_ALBERTSANS_TTF);
+        let in_b64 = STANDARD.encode(FONT_INTER_TTF);
+
+        format!(
+            "@font-face {{\n\
+               font-family: 'ppmondwest';\n\
+               src: url('data:font/otf;base64,{mw_b64}') format('opentype');\n\
+               font-weight: 100 900;\n\
+               font-style: normal;\n\
+               font-display: swap;\n\
+             }}\n\
+             @font-face {{\n\
+               font-family: 'Jacquard 12';\n\
+               src: url('data:font/ttf;base64,{jq_b64}') format('truetype');\n\
+               font-weight: 400;\n\
+               font-style: normal;\n\
+               font-display: swap;\n\
+             }}\n\
+             @font-face {{\n\
+               font-family: 'af';\n\
+               src: url('data:font/ttf;base64,{af_b64}') format('truetype');\n\
+               font-weight: 100 900;\n\
+               font-style: normal;\n\
+               font-display: swap;\n\
+             }}\n\
+             @font-face {{\n\
+               font-family: 'Inter';\n\
+               src: url('data:font/ttf;base64,{in_b64}') format('truetype');\n\
+               font-weight: 100 900;\n\
+               font-style: normal;\n\
+               font-display: swap;\n\
+             }}\n\
+             {BASE_STYLE_CSS}"
+        )
+    })
+}
+
+/// DESIGN.md 12x16px hardware chevron capsule beside primary actions.
+#[component]
+pub fn ChevronCapsule() -> Element {
+    rsx! {
+        span { class: "chevron-capsule", "aria-hidden": "true",
+            svg {
+                width: "6",
+                height: "10",
+                view_box: "0 0 6 10",
+                fill: "none",
+                path {
+                    d: "M1 1.5L4.5 5L1 8.5",
+                    stroke: "currentColor",
+                    stroke_width: "1.6",
+                    stroke_linecap: "round",
+                    stroke_linejoin: "round",
+                }
+            }
+        }
+    }
+}
+
+/// DESIGN.md stepped mint horizon stripes (6px bands with 2px gaps).
+#[component]
+pub fn HorizonStripes() -> Element {
+    rsx! {
+        div { class: "horizon-stripes", "aria-hidden": "true",
+            div { class: "horizon-stripe stripe-1" }
+            div { class: "horizon-stripe stripe-2" }
+            div { class: "horizon-stripe stripe-3" }
+        }
+    }
+}
+
+/// Compact crisp pastoral pixel sprout specimen (< 80px) per DESIGN.md & Hallmark Gate 80.
+#[component]
+pub fn PixelSproutMark() -> Element {
+    rsx! {
+        svg {
+            class: "pixel-specimen",
+            "aria-hidden": "true",
+            width: "56",
+            height: "72",
+            view_box: "0 0 14 18",
+            shape_rendering: "crispEdges",
+            rect { x: "6", y: "2", width: "2", height: "2", fill: "#ffe68a" }
+            rect { x: "4", y: "4", width: "2", height: "2", fill: "#ffe68a" }
+            rect { x: "8", y: "4", width: "2", height: "2", fill: "#ffe68a" }
+            rect { x: "6", y: "4", width: "2", height: "2", fill: "#f7d6c2" }
+            rect { x: "6", y: "6", width: "2", height: "2", fill: "#ffe68a" }
+            rect { x: "6", y: "8", width: "2", height: "8", fill: "#576a6a" }
+            rect { x: "3", y: "10", width: "3", height: "2", fill: "#a0d7d1" }
+            rect { x: "8", y: "11", width: "3", height: "2", fill: "#a0d7d1" }
+            rect { x: "4", y: "16", width: "6", height: "1", fill: "#dee2de" }
+        }
+    }
+}
 
 pub fn configure_gtk_window_controls() {
     use dioxus::desktop::tao::platform::unix::WindowExtUnix;

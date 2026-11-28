@@ -4,6 +4,7 @@ use crate::models::{
     WorkspaceDeleteAction,
 };
 use crate::ui::shortcuts_ui::{KeycapList, ShortcutCaptureModal};
+use crate::ui::ChevronCapsule;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use dioxus::prelude::*;
 
@@ -113,25 +114,30 @@ pub fn Sidebar(
                     "⌘K"
                 }
                 div { class: "menu-divider", style: "width: 100%;" }
-                for (sec, label, dot) in [
-                    (NavSection::All, "All Clips", "var(--accent-blue)"),
-                    (NavSection::Pinned, "Pinned", "var(--accent-yellow)"),
-                    (NavSection::Favorites, "Favorites", "var(--accent-peach)"),
-                    (NavSection::Snippets, "Snippets", "var(--accent-green)"),
-                    (NavSection::PasteKits, "Paste Kits", "var(--accent-blue)"),
-                    (NavSection::Versions, "Version Diffs", "var(--accent-yellow)"),
-                    (NavSection::Timeline, "Timeline", "var(--accent-blue)"),
-                    (NavSection::Rules, "Automation Rules", "var(--accent-peach)"),
-                    (NavSection::Statistics, "Statistics", "var(--accent-blue)"),
-                    (NavSection::Settings, "Settings & Privacy", "var(--text-secondary)"),
+                for (sec, label) in [
+                    (NavSection::All, "All Clips"),
+                    (NavSection::Pinned, "Pinned"),
+                    (NavSection::Favorites, "Favorites"),
+                    (NavSection::Snippets, "Snippets"),
+                    (NavSection::PasteKits, "Paste Kits"),
+                    (NavSection::Versions, "Version Diffs"),
+                    (NavSection::Timeline, "Timeline"),
+                    (NavSection::Rules, "Automation Rules"),
+                    (NavSection::Statistics, "Statistics"),
+                    (NavSection::Settings, "Settings & Privacy"),
                 ] {
-                    button {
-                        key: "cnav-{label}",
-                        class: if active == sec { "nav-item active" } else { "nav-item" },
-                        style: "justify-content: center; padding: 9px 0;",
-                        title: "{label}",
-                        onclick: move |_| on_select.call(sec),
-                        span { class: "nav-dot", style: "background: {dot}; width: 10px; height: 10px;" }
+                    {
+                        let short: String = label.chars().take(2).collect();
+                        rsx! {
+                            button {
+                                key: "cnav-{label}",
+                                class: if active == sec { "nav-item active" } else { "nav-item" },
+                                style: "justify-content: center; padding: 7px 0; font-size: 12px;",
+                                title: "{label}",
+                                onclick: move |_| on_select.call(sec),
+                                "{short}"
+                            }
+                        }
                     }
                 }
                 div { style: "margin-top: auto; display: flex; flex-direction: column; gap: 6px; width: 100%; align-items: center;",
@@ -165,7 +171,10 @@ pub fn Sidebar(
                     }
                     div {
                         div { class: "brand-title", "ClipCraft" }
-                        div { class: "brand-sub", "{status_label} · {backend_name}" }
+                        div { class: "brand-sub",
+                            span { "{status_label}" }
+                            span { "{backend_name}" }
+                        }
                     }
                 }
                 button {
@@ -350,69 +359,45 @@ pub fn Sidebar(
                         on_select_tag.call(None);
                         on_select.call(NavSection::All);
                     },
-                    span { class: "nav-item-left",
-                        span { class: "nav-dot", style: "background: var(--accent-blue);" }
-                        "All Clips"
-                    }
+                    span { class: "nav-item-left", "All Clips" }
                     span { class: "nav-count", "{stats.total_entries}" }
                 }
                 button {
                     class: if active == NavSection::Pinned { "nav-item active" } else { "nav-item" },
                     onclick: move |_| on_select.call(NavSection::Pinned),
-                    span { class: "nav-item-left",
-                        span { class: "nav-dot", style: "background: var(--accent-yellow);" }
-                        "Pinned"
-                    }
+                    span { class: "nav-item-left", "Pinned" }
                     span { class: "nav-count", "{stats.pinned_count}" }
                 }
                 button {
                     class: if active == NavSection::Favorites { "nav-item active" } else { "nav-item" },
                     onclick: move |_| on_select.call(NavSection::Favorites),
-                    span { class: "nav-item-left",
-                        span { class: "nav-dot", style: "background: var(--accent-peach);" }
-                        "Favorites"
-                    }
+                    span { class: "nav-item-left", "Favorites" }
                     span { class: "nav-count", "{stats.favorite_count}" }
                 }
                 button {
                     class: if active == NavSection::Snippets { "nav-item active" } else { "nav-item" },
                     onclick: move |_| on_select.call(NavSection::Snippets),
-                    span { class: "nav-item-left",
-                        span { class: "nav-dot", style: "background: var(--accent-green);" }
-                        "Snippets"
-                    }
+                    span { class: "nav-item-left", "Snippets" }
                 }
                 button {
                     class: if active == NavSection::PasteKits { "nav-item active" } else { "nav-item" },
                     onclick: move |_| on_select.call(NavSection::PasteKits),
-                    span { class: "nav-item-left",
-                        span { class: "nav-dot", style: "background: var(--accent-blue);" }
-                        "Paste Kits"
-                    }
+                    span { class: "nav-item-left", "Paste Kits" }
                 }
                 button {
                     class: if active == NavSection::Versions { "nav-item active" } else { "nav-item" },
                     onclick: move |_| on_select.call(NavSection::Versions),
-                    span { class: "nav-item-left",
-                        span { class: "nav-dot", style: "background: var(--accent-yellow);" }
-                        "Version Diffs"
-                    }
+                    span { class: "nav-item-left", "Version Diffs" }
                 }
                 button {
                     class: if active == NavSection::Timeline { "nav-item active" } else { "nav-item" },
                     onclick: move |_| on_select.call(NavSection::Timeline),
-                    span { class: "nav-item-left",
-                        span { class: "nav-dot", style: "background: var(--accent-blue);" }
-                        "Timeline"
-                    }
+                    span { class: "nav-item-left", "Timeline" }
                 }
                 button {
                     class: if active == NavSection::Rules { "nav-item active" } else { "nav-item" },
                     onclick: move |_| on_select.call(NavSection::Rules),
-                    span { class: "nav-item-left",
-                        span { class: "nav-dot", style: "background: var(--accent-peach);" }
-                        "Automation Rules"
-                    }
+                    span { class: "nav-item-left", "Automation Rules" }
                 }
             }
 
@@ -423,7 +408,7 @@ pub fn Sidebar(
                         class: "text-input",
                         style: "flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px;",
                         r#type: "text",
-                        placeholder: "New folder...",
+                        placeholder: "New folder",
                         value: "{new_folder_name}",
                         oninput: move |ev| new_folder_name.set(ev.value()),
                     }
@@ -453,10 +438,7 @@ pub fn Sidebar(
                                         on_select.call(NavSection::All);
                                         on_select_folder.call(if is_sel { None } else { Some(fid) });
                                     },
-                                    span { class: "nav-item-left",
-                                        span { class: "nav-dot", style: "background: {f.color};" }
-                                        "{f.name}"
-                                    }
+                                    span { class: "nav-item-left", "{f.name}" }
                                 }
                                 button {
                                     class: "btn-icon",
@@ -509,18 +491,12 @@ pub fn Sidebar(
                 button {
                     class: if active == NavSection::Statistics { "nav-item active" } else { "nav-item" },
                     onclick: move |_| on_select.call(NavSection::Statistics),
-                    span { class: "nav-item-left",
-                        span { class: "nav-dot", style: "background: var(--accent-blue);" }
-                        "Statistics"
-                    }
+                    span { class: "nav-item-left", "Statistics" }
                 }
                 button {
                     class: if active == NavSection::Settings { "nav-item active" } else { "nav-item" },
                     onclick: move |_| on_select.call(NavSection::Settings),
-                    span { class: "nav-item-left",
-                        span { class: "nav-dot", style: "background: var(--text-secondary);" }
-                        "Settings & Privacy"
-                    }
+                    span { class: "nav-item-left", "Settings & Privacy" }
                 }
             }
 
@@ -582,7 +558,7 @@ pub fn Sidebar(
                                 menu_open.set(false);
                             },
                             span { "All Settings & Privacy" }
-                            span { "→" }
+                            ChevronCapsule {}
                         }
 
                         div { class: "menu-divider" }

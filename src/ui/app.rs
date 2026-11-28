@@ -22,8 +22,6 @@ use gtk::prelude::ObjectExt;
 use std::path::Path;
 use std::time::Duration;
 
-const STYLE_CSS: &str = include_str!("../../assets/style.css");
-
 fn quit_app() {
     std::process::exit(0);
 }
@@ -334,7 +332,7 @@ pub fn ClipCraftUi() -> Element {
     let svc_hover_sync = service.clone();
 
     rsx! {
-        style { "{STYLE_CSS}" }
+        style { "{crate::ui::compiled_stylesheet()}" }
         div {
             class: "app-shell",
             "data-theme": "{theme_attr}",

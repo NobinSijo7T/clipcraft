@@ -130,7 +130,7 @@ pub fn VersionsView(
                                             option {
                                                 value: "{rev.id}",
                                                 selected: eff_old == Some(rev.id),
-                                                "#{rev.id} · {t}"
+                                                "#{rev.id} ({t})"
                                             }
                                         }
                                     }
@@ -147,7 +147,7 @@ pub fn VersionsView(
                                             option {
                                                 value: "{rev.id}",
                                                 selected: eff_new == Some(rev.id),
-                                                "#{rev.id} · {t}"
+                                                "#{rev.id} ({t})"
                                             }
                                         }
                                     }
@@ -188,7 +188,10 @@ pub fn VersionsView(
                                 rsx! {
                                     div { class: "clip-card", key: "rev-{rid}",
                                         div { class: "card-top",
-                                            span { class: "card-meta", "Revision #{rid} · {r_time}" }
+                                            span { class: "card-meta",
+                                                span { "Revision #{rid}" }
+                                                span { "{r_time}" }
+                                            }
                                             div { class: "action-group",
                                                 button {
                                                     class: "btn btn-primary",

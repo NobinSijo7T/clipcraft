@@ -168,7 +168,7 @@ pub fn RulesView(
                                 if reasons_str.is_empty() {
                                     "No rules matched this sample."
                                 } else {
-                                    "Matched: {reasons_str} · Result preview: {out.text}"
+                                    "Matched: {reasons_str}, result: {out.text}"
                                 }
                             }
                         }
