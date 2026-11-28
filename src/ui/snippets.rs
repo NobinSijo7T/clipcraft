@@ -1,13 +1,16 @@
 use crate::models::{Folder, Snippet};
 use dioxus::prelude::*;
 
+pub type SnippetCreatePayload = (String, String, Option<i64>, Vec<String>);
+pub type SnippetUpdatePayload = (i64, String, String, Option<i64>, Vec<String>);
+
 #[component]
 pub fn SnippetsView(
     snippets: Vec<Snippet>,
     folders: Vec<Folder>,
     on_copy: EventHandler<String>,
-    on_create: EventHandler<(String, String, Option<i64>, Vec<String>)>,
-    on_update: EventHandler<(i64, String, String, Option<i64>, Vec<String>)>,
+    on_create: EventHandler<SnippetCreatePayload>,
+    on_update: EventHandler<SnippetUpdatePayload>,
     on_delete: EventHandler<i64>,
 ) -> Element {
     let mut name = use_signal(String::new);

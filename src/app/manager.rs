@@ -158,7 +158,7 @@ impl AppService {
                 };
 
                 cleanup_counter += 1;
-                if cleanup_counter % 120 == 0 {
+                if cleanup_counter.is_multiple_of(120) {
                     let _ = svc.db.cleanup_retention(
                         settings.retention_days,
                         settings.max_history_items,
@@ -504,14 +504,6 @@ impl AppService {
             .map_err(|e| e.to_string())?;
         self.bump_revision();
         Ok(id)
-    }
-
-    pub fn rename_folder(&self, id: i64, new_name: &str) -> Result<(), String> {
-        self.db
-            .rename_folder(id, new_name)
-            .map_err(|e| e.to_string())?;
-        self.bump_revision();
-        Ok(())
     }
 
     pub fn delete_folder(&self, id: i64) -> Result<(), String> {

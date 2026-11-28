@@ -89,12 +89,11 @@ pub fn detect_code_language(text: &str) -> Option<&'static str> {
         return None;
     }
 
-    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+    if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
     {
-        if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
-            return Some("JSON");
-        }
+        return Some("JSON");
     }
 
     if trimmed.starts_with("#!/bin/bash")

@@ -11,10 +11,6 @@ pub enum NavSection {
     All,
     Pinned,
     Favorites,
-    Text,
-    Links,
-    Images,
-    Files,
     Snippets,
     Statistics,
     Settings,
@@ -22,13 +18,8 @@ pub enum NavSection {
 
 impl NavSection {
     pub fn content_filter(&self) -> Option<ContentType> {
-        match self {
-            NavSection::Text => Some(ContentType::Text),
-            NavSection::Links => Some(ContentType::Url),
-            NavSection::Images => Some(ContentType::Image),
-            NavSection::Files => Some(ContentType::File),
-            _ => None,
-        }
+        let _ = self;
+        None
     }
 }
 
@@ -48,6 +39,7 @@ pub fn Sidebar(
     on_create_folder: EventHandler<String>,
     on_delete_folder: EventHandler<i64>,
     on_select_tag: EventHandler<Option<i64>>,
+    on_delete_tag: EventHandler<i64>,
     on_toggle_private: EventHandler<()>,
     on_toggle_pause: EventHandler<()>,
     on_toggle_theme: EventHandler<()>,
@@ -192,15 +184,23 @@ pub fn Sidebar(
                                 let tid = t.id;
                                 let is_sel = selected_tag == Some(tid);
                                 rsx! {
-                                    button {
-                                        key: "stag-{tid}",
-                                        class: if is_sel { "chip active" } else { "chip" },
-                                        style: "padding: 2px 8px; font-size: 11px;",
-                                        onclick: move |_| {
-                                            on_select.call(NavSection::All);
-                                            on_select_tag.call(if is_sel { None } else { Some(tid) });
-                                        },
-                                        "#{t.name}"
+                                    span { key: "stag-{tid}", class: "exclusion-tag", style: "padding: 2px 6px; font-size: 11px;",
+                                        button {
+                                            class: if is_sel { "chip active" } else { "chip" },
+                                            style: "padding: 1px 6px; font-size: 11px; border: none;",
+                                            onclick: move |_| {
+                                                on_select.call(NavSection::All);
+                                                on_select_tag.call(if is_sel { None } else { Some(tid) });
+                                            },
+                                            "#{t.name}"
+                                        }
+                                        button {
+                                            class: "btn-icon",
+                                            style: "padding: 0 3px; font-size: 11px;",
+                                            title: "Delete tag",
+                                            onclick: move |_| on_delete_tag.call(tid),
+                                            "×"
+                                        }
                                     }
                                 }
                             }

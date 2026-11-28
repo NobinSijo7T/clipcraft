@@ -30,13 +30,6 @@ pub fn Dashboard(
             "Important snippets and images kept separate from normal history.",
         ),
         NavSection::Favorites => ("Favorites", "Your starred clipboard items for quick reuse."),
-        NavSection::Text => ("Text Clips", "Plain and formatted text snippets."),
-        NavSection::Links => ("Links", "Saved URLs and web references."),
-        NavSection::Images => (
-            "Images & Screenshots",
-            "Captured screenshots and copied images stored locally.",
-        ),
-        NavSection::Files => ("Files", "Copied file and folder references."),
         _ => ("", ""),
     };
 

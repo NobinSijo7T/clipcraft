@@ -107,6 +107,7 @@ impl Database {
         })
     }
 
+    #[cfg(test)]
     pub fn insert_text_entry(
         &self,
         content_type: ContentType,
@@ -418,8 +419,8 @@ impl Database {
             .query_row(sql, params![id], Self::map_entry)
             .optional()?;
         if let Some(ref mut e) = entry {
-            let mut slice = std::slice::from_mut(e);
-            Self::populate_tags_for_entries(&conn, &mut slice)?;
+            let slice = std::slice::from_mut(e);
+            Self::populate_tags_for_entries(&conn, slice)?;
         }
         Ok(entry)
     }
@@ -688,19 +689,6 @@ impl Database {
         Ok(conn.last_insert_rowid())
     }
 
-    pub fn rename_folder(&self, id: i64, new_name: &str) -> Result<(), StorageError> {
-        let trimmed = new_name.trim();
-        if trimmed.is_empty() {
-            return Ok(());
-        }
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        conn.execute(
-            "UPDATE folders SET name = ?1 WHERE id = ?2",
-            params![trimmed, id],
-        )?;
-        Ok(())
-    }
-
     pub fn delete_folder(&self, id: i64) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         // Foreign key ON DELETE SET NULL keeps clipboard entries intact
@@ -752,19 +740,6 @@ impl Database {
             |r| r.get(0),
         )?;
         Ok(id)
-    }
-
-    pub fn rename_tag(&self, id: i64, new_name: &str) -> Result<(), StorageError> {
-        let trimmed = new_name.trim();
-        if trimmed.is_empty() {
-            return Ok(());
-        }
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        conn.execute(
-            "UPDATE tags SET name = ?1 WHERE id = ?2",
-            params![trimmed, id],
-        )?;
-        Ok(())
     }
 
     pub fn delete_tag(&self, id: i64) -> Result<(), StorageError> {

@@ -169,9 +169,9 @@ pub fn import_from_file(db: &Database, src_path: &Path) -> Result<ImportSummary,
 
     for f in &bundle.folders {
         let key = f.name.to_lowercase();
-        if !folder_id_by_name.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(e) = folder_id_by_name.entry(key) {
             if let Ok(id) = db.create_folder(&f.name, &f.color) {
-                folder_id_by_name.insert(key, id);
+                e.insert(id);
             }
         }
     }
@@ -185,9 +185,9 @@ pub fn import_from_file(db: &Database, src_path: &Path) -> Result<ImportSummary,
 
     for t in &bundle.tags {
         let key = t.name.to_lowercase();
-        if !tag_id_by_name.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(e) = tag_id_by_name.entry(key) {
             if let Ok(id) = db.create_tag(&t.name, &t.color) {
-                tag_id_by_name.insert(key, id);
+                e.insert(id);
             }
         }
     }

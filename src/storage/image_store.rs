@@ -43,12 +43,6 @@ impl ImageStore {
         })
     }
 
-    pub fn compute_sha256(bytes: &[u8]) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(bytes);
-        hex::encode(hasher.finalize())
-    }
-
     pub fn format_from_mime(mime: &str) -> Option<(ImageFormat, &'static str, &'static str)> {
         let base = mime.split(';').next().unwrap_or(mime).trim().to_lowercase();
         match base.as_str() {
@@ -87,8 +81,8 @@ impl ImageStore {
         let height = img.height();
         let rgba = img.to_rgba8();
         let mut hasher = Sha256::new();
-        hasher.update(&width.to_le_bytes());
-        hasher.update(&height.to_le_bytes());
+        hasher.update(width.to_le_bytes());
+        hasher.update(height.to_le_bytes());
         hasher.update(rgba.as_raw());
         let sha256_hash = hex::encode(hasher.finalize());
 

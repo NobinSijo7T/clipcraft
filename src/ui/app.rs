@@ -174,6 +174,7 @@ pub fn ClipCraftUi() -> Element {
     let svc_rem_ex = service.clone();
     let svc_mk_folder = service.clone();
     let svc_rm_folder = service.clone();
+    let svc_rm_tag = service.clone();
     let svc_snip_copy = service.clone();
     let svc_snip_create = service.clone();
     let svc_snip_update = service.clone();
@@ -296,7 +297,16 @@ pub fn ClipCraftUi() -> Element {
                 },
                 on_select_tag: move |tid| {
                     selected_tag.set(tid);
-                    page_limit.set(60);
+                    page_limit.set(25);
+                },
+                on_delete_tag: move |tid| {
+                    if svc_rm_tag.delete_tag(tid).is_ok() {
+                        if *selected_tag.read() == Some(tid) {
+                            selected_tag.set(None);
+                        }
+                        revision_tick.set(svc_rm_tag.revision());
+                        show_toast("Tag deleted");
+                    }
                 },
                 on_toggle_private: move |_| {
                     let mut next = svc_priv.get_settings();
@@ -478,7 +488,10 @@ pub fn ClipCraftUi() -> Element {
                         },
                         on_export: move |(path, inc_imgs): (String, bool)| {
                             match svc_export.export_bundle(Path::new(&path), inc_imgs) {
-                                Ok(sum) => show_toast(&format!("Exported {} entries", sum.entries_exported)),
+                                Ok(sum) => show_toast(&format!(
+                                    "Exported {} entries, {} snippets",
+                                    sum.entries_exported, sum.snippets_exported
+                                )),
                                 Err(e) => show_toast(&e),
                             }
                         },
