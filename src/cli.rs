@@ -25,6 +25,7 @@ USAGE:
 UI LAUNCH OPTIONS:
     --background, --minimized   Start tray/background monitor hidden
     --popup                     Open quick paste popup window
+    --onboarding                Open standalone onboarding setup screens only
     --toggle-private            Toggle private mode and exit
     --toggle-pause              Toggle clipboard monitoring and exit
 

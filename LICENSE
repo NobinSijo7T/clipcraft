@@ -1,0 +1,141 @@
+# ClipCraft Project-Only Source-Available License, Version 1.0
+
+**Notice:** This is a custom, **source-available, project-restricted licence**. It is **not** an Open Source Initiative (OSI)-approved open-source licence and must not be represented as open source.
+
+**Copyright Notice:**
+Copyright (c) 2026 [LEGAL NAME OF COPYRIGHT HOLDER] (GitHub: `NobinSijo7T`). All rights reserved, except as expressly stated below.
+Official Repository: https://github.com/NobinSijo7T/clipcraft
+Contact / Licensing Inquiries: [INSERT MAINTAINER EMAIL OR PRIVATE LICENSING CONTACT]
+
+---
+
+## 1. Purpose and Scope
+
+This licence governs access to, use of, modification of, and distribution of the **ClipCraft** software ("Software"), including its Rust source code, documentation, packaging files (RPM and DEB specifications and scripts), and project-original assets, except where third-party licences apply (see Section 8).
+
+ClipCraft's source code is made available solely so that users and contributors can run ClipCraft for its intended clipboard-management functionality and develop, test, audit, fix, improve, and contribute to ClipCraft itself.
+
+This licence makes an explicit distinction between **using the ClipCraft application** and **reusing ClipCraft source code in another software project**. Permission to view, study, or contribute to ClipCraft does **not** grant general permission to copy, extract, or reuse its source code, modules, algorithms, or assets outside the ClipCraft project.
+
+---
+
+## 2. Definitions
+
+- **"Copyright Holder"** means `[LEGAL NAME OF COPYRIGHT HOLDER]` (repository maintainer `NobinSijo7T`, `https://github.com/NobinSijo7T/clipcraft`), or any legal successor expressly designated in writing.
+- **"Software"** means the ClipCraft application, source files, documentation, build scripts, and project-original materials distributed under this licence.
+- **"Contribution"** means any bug fix, feature, test, patch, refactor, documentation update, packaging change, or other modification intentionally submitted for inclusion in ClipCraft through the official contribution workflow.
+- **"Unrelated Project"** means any software product, library, tool, fork-turned-product, or service other than the official ClipCraft project and approved ClipCraft builds.
+
+---
+
+## 3. Permitted Activities
+
+Subject to full compliance with every term of this licence, you are permitted to:
+
+1. **View and study** the Software's source code, architecture, security model, and documentation.
+2. **Clone and fork** the official repository for the purpose of developing, testing, or preparing Contributions to ClipCraft.
+3. **Build and run** ClipCraft on supported systems for its intended personal or internal desktop clipboard-management functionality.
+4. **Modify** the source code locally to fix bugs, improve performance, enhance security, adapt Linux/Wayland/X11 compatibility, or build features intended for ClipCraft.
+5. **Submit** modifications to the official ClipCraft repository through the documented pull-request and contributor-licensing process (`CONTRIBUTING.md` and `CLA.md`), targeting the designated integration branch (`test`).
+6. **Distribute** unmodified, maintainer-approved ClipCraft builds (including official `.rpm`, `.deb`, and source archives) solely in accordance with this licence, provided all copyright, attribution, and licence notices remain intact.
+7. **Test** the Software in local development, staging, or continuous-integration environments for ClipCraft evaluation or contribution verification.
+
+---
+
+## 4. Restricted Activities
+
+Unless you obtain **prior explicit written permission** from the Copyright Holder, you must **not**:
+
+1. Copy, extract, or incorporate any ClipCraft source code into an Unrelated Project.
+2. Use ClipCraft source code, architecture, or UI implementation as the foundation for a separate clipboard manager, clone, or competing software product.
+3. Reuse individual ClipCraft modules, crates, helper functions, algorithms, database schemas, or substantial implementation portions in any other project.
+4. Republish modified versions of ClipCraft (whether under the ClipCraft name or a different name) as independent or standalone products.
+5. Remove, alter, obscure, or falsify any copyright notice, this `LICENSE` file, author attribution, or licence header in source files or binary packages.
+6. Sell, sublicense, rent, lease, or commercially distribute reused ClipCraft source code or derivative works outside the permitted ClipCraft project scope.
+7. Represent ClipCraft's original code, documentation, or design as the original creation of another person, organisation, or project.
+
+Running the ClipCraft desktop application or building it locally for ClipCraft use does not permit extracting or embedding ClipCraft's source code into external software.
+
+---
+
+## 5. Attribution and Prior Written Permission for External Reuse
+
+No external reuse of ClipCraft source code is permitted without **first** obtaining signed or verifiable written permission from the Copyright Holder.
+
+If—and only if—the Copyright Holder grants explicit written permission permitting reuse of specific ClipCraft code in another project, the recipient must display clear, prominent attribution in documentation, about dialogs/notices, and source headers containing:
+
+1. **ClipCraft** identified as the original project.
+2. The original Copyright Holder and author (`[LEGAL NAME OF COPYRIGHT HOLDER]`, GitHub: `NobinSijo7T`).
+3. The official ClipCraft repository URL (`https://github.com/NobinSijo7T/clipcraft`).
+4. A reference to this licence and the specific written permission granted.
+5. A clear statement describing any material modifications made to the reused code.
+
+Required attribution notice format:
+
+> `"Portions of this software are derived from ClipCraft, originally created by [LEGAL NAME OF COPYRIGHT HOLDER] (GitHub: NobinSijo7T). Original project: https://github.com/NobinSijo7T/clipcraft. Used with permission."`
+
+**Attribution alone never grants permission.** Providing attribution without first securing written permission from the Copyright Holder does not authorise code reuse and constitutes a breach of this licence.
+
+---
+
+## 6. Contributor Ownership and Licensing Distinction
+
+Submitting a Contribution to ClipCraft does **not** transfer or assign your copyright ownership to the Copyright Holder.
+
+- **Ownership:** You retain the copyright in original code that you independently create and submit.
+- **Grant to ClipCraft:** As set forth in `CLA.md` and `CONTRIBUTING.md`, by submitting a Contribution you grant the Copyright Holder and ClipCraft the rights necessary to incorporate your Contribution into ClipCraft, modify and maintain it, distribute it as part of ClipCraft source and binary releases (including official `.rpm` and `.deb` packages), and continue operating the ClipCraft project.
+- **Your Independent Code vs. ClipCraft Code:** Nothing in this licence claims ownership over or restricts your reuse of code you independently authored from scratch outside ClipCraft. However, combining your work with ClipCraft's pre-existing code does not grant you or third parties permission to redistribute ClipCraft's code in Unrelated Projects.
+
+---
+
+## 7. Termination and Consequences of Violations
+
+1. This licence and all rights granted under it terminate **automatically and immediately** without notice if you fail to comply with any restriction or condition in Sections 3, 4, or 5.
+2. Upon termination, you must immediately cease all copying, building, modification, distribution, and use of ClipCraft's source code and derivative materials (except as may be non-waivable under applicable mandatory law).
+3. The Copyright Holder reserves all available legal and equitable remedies for breach of this licence or copyright infringement.
+4. Termination of rights granted to you does not affect licences validly granted for unmodified official ClipCraft binary releases properly obtained prior to your breach, nor does it revoke valid contributor grants already incorporated into ClipCraft releases.
+
+---
+
+## 8. Third-Party Dependencies, Fonts, and Media Assets
+
+ClipCraft bundles or links against third-party components that remain governed by their own separate licences and notices, **not** by this custom licence:
+
+- **Rust Crates & System Libraries:** Third-party dependencies listed in `Cargo.toml` and `Cargo.lock` (as well as system GTK/WebKitGTK/X11/Wayland libraries) are governed by their respective licences.
+- **Bundled Fonts (`assets/fonts/`):**
+  - `Jacquard12-Regular.ttf` and `Inter-VariableFont_opsz,wght.ttf` include embedded notices identifying the **SIL Open Font License, Version 1.1**.
+  - `PPMondwest-Regular.otf` includes an embedded copyright notice: `2020 by Pangram Pangram Foundry. All rights reserved.` (`https://pangrampangram.com`). Use and redistribution of `PPMondwest-Regular.otf` are governed exclusively by Pangram Pangram Foundry's licence terms, **not** this licence. **[CONFIRMATION REQUIRED: Verify commercial/redistribution licence scope for bundling in public repository and RPM/DEB packages.]**
+  - `AlbertSans-VariableFont_wght.ttf`: **[CONFIRMATION REQUIRED: Verify exact upstream font licence / SIL OFL 1.1 documentation before binary redistribution.]**
+- **Images & Icons:** Artwork and icons (`assets/banner.png`, `assets/onboarding/background.png`, `packaging/icons/clipcraft-128.png`, `packaging/icons/clipcraft-256.png`) are project media assets subject to owner confirmation of provenance and distribution rights.
+
+---
+
+## 9. Disclaimer of Warranty and Limitation of Liability
+
+**[PROVISION REQUIRES LEGAL REVIEW FOR APPLICABLE JURISDICTIONS]**
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SOFTWARE IS PROVIDED **"AS IS"**, WITH ALL FAULTS AND WITHOUT WARRANTY OF ANY KIND, EXPRESS, IMPLIED, OR STATUTORY, INCLUDING WITHOUT LIMITATION ANY IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT, QUIET ENJOYMENT, OR SYSTEM SECURITY.
+
+CLIPCRAFT PROCESSES SENSITIVE LOCAL CLIPBOARD DATA. USERS ASSUME FULL RESPONSIBILITY FOR CONFIGURING PRIVATE MODE, EXCLUDED APPLICATIONS, SYSTEM SECURITY, AND DISK ENCRYPTION APPROPRIATELY.
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, PUNITIVE, OR CONSEQUENTIAL DAMAGES (INCLUDING WITHOUT LIMITATION LOSS OF DATA, CLIPBOARD LOSS, SECURITY BREACHES, SYSTEM FAILURE, OR BUSINESS INTERRUPTION) ARISING OUT OF OR IN ANY WAY RELATED TO THE USE OR INABILITY TO USE THE SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+---
+
+## 10. Governing Law and General Provisions
+
+- **Governing Law & Jurisdiction:** `[TO BE SPECIFIED BY LEGAL COUNSEL / COPYRIGHT HOLDER — NO JURISDICTION INVENTED IN THIS DRAFT]`.
+- **Severability:** If any provision of this licence is held invalid or unenforceable by a competent court, the remaining provisions remain in full force and effect to the maximum extent permitted by law.
+- **Entire Agreement Regarding ClipCraft Code:** Unless superseded by a signed written agreement from the Copyright Holder, this licence (together with `CLA.md` for Contributions) constitutes the complete statement of terms governing ClipCraft source code.
+
+---
+
+## Legal Review Notice (Maintainer Checklist)
+
+Before relying on this custom licence for enforcement or commercial distribution, have qualified intellectual-property counsel review:
+
+1. Confirmation of `[LEGAL NAME OF COPYRIGHT HOLDER]` and official licensing contact email/channel.
+2. Governing law, venue, and consumer-law mandatory carve-outs in the Copyright Holder's jurisdiction.
+3. Enforceability of source-available project-only restrictions and termination clauses.
+4. Compatibility and notice compliance for bundled system libraries, Rust crates (`Cargo.lock`), and bundled fonts—especially `PPMondwest-Regular.otf` (Pangram Pangram Foundry) and `AlbertSans-VariableFont_wght.ttf`—in public source repos and `.rpm`/`.deb` packages.
+5. Consistency updates in package metadata (`Cargo.toml`, `packaging/clipcraft.spec`, and `packaging/debian/control.in`), which currently reference `MIT` or legacy placeholder URLs/emails.

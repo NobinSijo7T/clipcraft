@@ -168,6 +168,7 @@ pub struct AppExclusion {
 pub enum ThemeMode {
     Light,
     Dark,
+    System,
 }
 
 impl ThemeMode {
@@ -175,12 +176,14 @@ impl ThemeMode {
         match self {
             ThemeMode::Light => "light",
             ThemeMode::Dark => "dark",
+            ThemeMode::System => "system",
         }
     }
 
     pub fn from_str(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "dark" => ThemeMode::Dark,
+            "system" | "auto" => ThemeMode::System,
             _ => ThemeMode::Light,
         }
     }
@@ -415,6 +418,7 @@ pub struct UserSettings {
     pub active_workspace_id: i64,
     pub palette_shortcut: String,
     pub paste_guard_enabled: bool,
+    pub onboarding_completed: bool,
 }
 
 impl Default for UserSettings {
@@ -444,6 +448,7 @@ impl Default for UserSettings {
             active_workspace_id: 1,
             palette_shortcut: "<Control><Alt>k".to_string(),
             paste_guard_enabled: true,
+            onboarding_completed: false,
         }
     }
 }

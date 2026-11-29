@@ -2,9 +2,23 @@ use crate::app::AppService;
 use crate::models::{SearchQuery, SortOrder};
 use crate::ui::{format_bytes, ChevronCapsule, HorizonStripes};
 use dioxus::prelude::*;
+use std::time::Duration;
 
 fn close_popup() {
     std::process::exit(0);
+}
+
+fn copy_paste_and_exit(service: AppService, entry_id: i64) {
+    dioxus::desktop::window().window.set_visible(false);
+    std::thread::spawn(move || {
+        // Allow compositor/WM to restore focus to the previously active app input box.
+        std::thread::sleep(Duration::from_millis(120));
+        let _ = service.restore_to_clipboard(entry_id);
+        std::thread::sleep(Duration::from_millis(60));
+        let _ = crate::system::paste::simulate_ctrl_v();
+        std::thread::sleep(Duration::from_millis(120));
+        std::process::exit(0);
+    });
 }
 
 #[component]
@@ -16,7 +30,10 @@ pub fn QuickPopupUi() -> Element {
     let settings = service.get_settings();
     let mut query_text = use_signal(String::new);
     let mut selected_idx = use_signal(|| 0usize);
+    let mut pin_tick = use_signal(|| 0u64);
+    let mut is_pasting = use_signal(|| false);
 
+    let _pin_rev = *pin_tick.read();
     let entries = service.query_entries(&SearchQuery {
         text: query_text.read().clone(),
         sort_order: SortOrder::Newest,
@@ -25,7 +42,7 @@ pub fn QuickPopupUi() -> Element {
     });
 
     let count = entries.len();
-    let theme_attr = settings.theme.as_str();
+    let theme_attr = crate::system::theme::resolve_theme_attr(settings.theme);
     let accent_attr = settings.accent_color.as_str();
 
     let svc_enter = service.clone();
@@ -39,6 +56,9 @@ pub fn QuickPopupUi() -> Element {
             "data-accent": "{accent_attr}",
             tabindex: 0,
             onkeydown: move |ev| {
+                if *is_pasting.read() {
+                    return;
+                }
                 match ev.key() {
                     Key::ArrowDown => {
                         if count > 0 {
@@ -53,12 +73,12 @@ pub fn QuickPopupUi() -> Element {
                     Key::Enter => {
                         let idx = *selected_idx.read();
                         if let Some(entry) = entries_enter.get(idx) {
-                            let _ = svc_enter.restore_to_clipboard(entry.id);
-                            std::process::exit(0);
+                            is_pasting.set(true);
+                            copy_paste_and_exit(svc_enter.clone(), entry.id);
                         }
                     }
                     Key::Escape => {
-                        std::process::exit(0);
+                        close_popup();
                     }
                     _ => {}
                 }
@@ -103,7 +123,7 @@ pub fn QuickPopupUi() -> Element {
                     class: "popup-search-input",
                     r#type: "text",
                     autofocus: true,
-                    placeholder: "Search clips to copy",
+                    placeholder: "Search clips to paste",
                     value: "{query_text}",
                     onmounted: move |ev| async move {
                         let _ = ev.set_focus(true).await;
@@ -139,7 +159,9 @@ pub fn QuickPopupUi() -> Element {
                             {
                                 let is_sel = *selected_idx.read() == idx;
                                 let eid = item.id;
+                                let is_pinned = item.is_pinned;
                                 let svc_click = service.clone();
+                                let svc_pin = service.clone();
                                 let thumb_uri = item
                                     .image
                                     .as_ref()
@@ -156,8 +178,10 @@ pub fn QuickPopupUi() -> Element {
                                         key: "pop-{eid}",
                                         class: if is_sel { "popup-item selected" } else { "popup-item" },
                                         onclick: move |_| {
-                                            let _ = svc_click.restore_to_clipboard(eid);
-                                            close_popup();
+                                            if !*is_pasting.read() {
+                                                is_pasting.set(true);
+                                                copy_paste_and_exit(svc_click.clone(), eid);
+                                            }
                                         },
                                         span { class: "popup-item-idx", "{idx + 1}" }
                                         if let Some(uri) = thumb_uri {
@@ -169,6 +193,19 @@ pub fn QuickPopupUi() -> Element {
                                         }
                                         span { class: "popup-item-text", "{preview}" }
                                         span { class: "code-lang-pill", "{item.content_type.label()}" }
+                                        button {
+                                            class: if is_pinned { "btn-icon is-active" } else { "btn-icon" },
+                                            style: "min-height: 28px; padding: 3px 8px; font-size: 12px;",
+                                            title: if is_pinned { "Unpin entry" } else { "Pin entry" },
+                                            onclick: move |ev| {
+                                                ev.stop_propagation();
+                                                if svc_pin.toggle_pin(eid).is_ok() {
+                                                    let next = *pin_tick.read() + 1;
+                                                    pin_tick.set(next);
+                                                }
+                                            },
+                                            if is_pinned { "Pinned" } else { "Pin" }
+                                        }
                                         if is_sel {
                                             span { class: "popup-item-action",
                                                 ChevronCapsule {}
@@ -190,7 +227,7 @@ pub fn QuickPopupUi() -> Element {
                 }
                 span { class: "popup-hint",
                     kbd { class: "keycap", "return" }
-                    span { "Copy" }
+                    span { "Paste" }
                 }
                 span { class: "popup-hint",
                     kbd { class: "keycap", "esc" }

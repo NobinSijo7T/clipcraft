@@ -92,6 +92,30 @@ impl AppService {
         self.adapter.backend_name()
     }
 
+    /// Probes the active clipboard backend without modifying history, for onboarding diagnostics.
+    pub fn test_clipboard_access(&self) -> Result<String, String> {
+        match self.adapter.read() {
+            Ok(Some(ClipboardPayload::Text { text, .. })) => {
+                let chars = text.chars().count();
+                Ok(format!(
+                    "Clipboard read ready ({} characters readable)",
+                    chars
+                ))
+            }
+            Ok(Some(ClipboardPayload::Image { bytes, .. })) => Ok(format!(
+                "Clipboard image read ready ({} bytes readable)",
+                bytes.len()
+            )),
+            Ok(Some(ClipboardPayload::Files { .. })) => {
+                Ok("Clipboard file URI read ready".to_string())
+            }
+            Ok(None) => {
+                Ok("Clipboard backend reachable (clipboard is currently empty)".to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     pub fn data_dir(&self) -> &PathBuf {
         &self.data_dir
     }

@@ -10,7 +10,7 @@ use app::AppService;
 use dioxus::desktop::tao::event::Event as TaoEvent;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder, WindowCloseBehaviour, WindowEvent};
 use tracing_subscriber::EnvFilter;
-use ui::{ClipCraftUi, QuickPopupUi};
+use ui::{ClipCraftUi, OnboardingOnlyUi, QuickPopupUi};
 
 fn main() {
     // Limit glibc malloc arenas to reduce RSS memory overhead
@@ -31,6 +31,7 @@ fn main() {
         .iter()
         .any(|a| a == "--background" || a == "--minimized");
     let popup_mode = args.iter().any(|a| a == "--popup");
+    let onboarding_mode = args.iter().any(|a| a == "--onboarding");
     let toggle_private = args.iter().any(|a| a == "--toggle-private");
     let toggle_pause = args.iter().any(|a| a == "--toggle-pause");
 
@@ -94,6 +95,32 @@ fn main() {
             .with_cfg(cfg)
             .with_context(service)
             .launch(QuickPopupUi);
+        return;
+    }
+
+    if onboarding_mode {
+        let window = WindowBuilder::new()
+            .with_title("ClipCraft Onboarding")
+            .with_inner_size(LogicalSize::new(1040.0, 720.0))
+            .with_min_inner_size(LogicalSize::new(820.0, 580.0));
+
+        let cfg = Config::new()
+            .with_window(window)
+            .with_menu(None)
+            .with_close_behaviour(WindowCloseBehaviour::LastWindowExitsApp)
+            .with_custom_event_handler(|ev, _| {
+                if let TaoEvent::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    ..
+                } = ev
+                {
+                    std::process::exit(0);
+                }
+            });
+        dioxus::LaunchBuilder::desktop()
+            .with_cfg(cfg)
+            .with_context(service)
+            .launch(OnboardingOnlyUi);
         return;
     }
 

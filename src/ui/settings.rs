@@ -21,6 +21,7 @@ pub fn SettingsView(
     on_import: EventHandler<String>,
     on_backup: EventHandler<String>,
     on_restore: EventHandler<String>,
+    on_replay_onboarding: EventHandler<()>,
 ) -> Element {
     let mut new_app = use_signal(String::new);
     let mut capture_target = use_signal(|| Option::<(&'static str, &'static str, String)>::None);
@@ -238,18 +239,16 @@ pub fn SettingsView(
 
                     div { class: "setting-row",
                         div { "Theme" }
-                        button {
-                            class: "btn",
-                            onclick: move |_| {
+                        select {
+                            class: "select-pill",
+                            onchange: move |ev| {
                                 let mut next = s_theme.clone();
-                                next.theme = if next.theme == ThemeMode::Light {
-                                    ThemeMode::Dark
-                                } else {
-                                    ThemeMode::Light
-                                };
+                                next.theme = ThemeMode::from_str(&ev.value());
                                 on_save.call(next);
                             },
-                            if settings.theme == ThemeMode::Light { "Light (Paper)" } else { "Dark" }
+                            option { value: "light", selected: settings.theme == ThemeMode::Light, "Light (Paper)" }
+                            option { value: "dark", selected: settings.theme == ThemeMode::Dark, "Dark" }
+                            option { value: "system", selected: settings.theme == ThemeMode::System, "System (Auto)" }
                         }
                     }
 
@@ -351,6 +350,18 @@ pub fn SettingsView(
                                 on_save.call(next);
                             },
                             if settings.show_notifications { "On" } else { "Off" }
+                        }
+                    }
+
+                    div { class: "setting-row",
+                        div {
+                            div { "Setup Guide" }
+                            div { class: "setting-desc", "Review clipboard permissions, privacy, and theme selection." }
+                        }
+                        button {
+                            class: "btn",
+                            onclick: move |_| on_replay_onboarding.call(()),
+                            "Replay Onboarding"
                         }
                     }
 

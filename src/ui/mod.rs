@@ -2,6 +2,7 @@ pub mod app;
 pub mod cards;
 pub mod command_palette;
 pub mod dashboard;
+pub mod onboarding;
 pub mod paste_guard_modal;
 pub mod paste_kits;
 pub mod popup;
@@ -17,6 +18,7 @@ pub mod timeline;
 pub mod versions;
 
 pub use app::ClipCraftUi;
+pub use onboarding::OnboardingOnlyUi;
 pub use popup::QuickPopupUi;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};

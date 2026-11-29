@@ -1,11 +1,12 @@
 use crate::app::paste_guard::{assess_paste_risk, PasteGuardAssessment};
 use crate::app::AppService;
 use crate::models::{
-    ClipboardEntry, ContentType, DateFilter, SearchQuery, SortOrder, ThemeMode, ViewMode,
-    WorkspaceDeleteAction,
+    ClipboardEntry, ContentType, DateFilter, SearchQuery, SortOrder, ThemeMode, UserSettings,
+    ViewMode, WorkspaceDeleteAction,
 };
 use crate::ui::command_palette::CommandPaletteModal;
 use crate::ui::dashboard::Dashboard;
+use crate::ui::onboarding::OnboardingFlow;
 use crate::ui::paste_guard_modal::PasteGuardModal;
 use crate::ui::paste_kits::PasteKitsView;
 use crate::ui::preview_modal::PreviewModal;
@@ -79,6 +80,7 @@ pub fn ClipCraftUi() -> Element {
     let mut similar_candidates = use_signal(Vec::<(ClipboardEntry, f32)>::new);
     let mut palette_open = use_signal(|| false);
     let mut sidebar_collapsed = use_signal(|| false);
+    let mut replay_onboarding = use_signal(|| false);
     let mut guard_prompt = use_signal(|| Option::<(i64, PasteGuardAssessment, String)>::None);
 
     // Lazy-loaded view selections
@@ -141,7 +143,8 @@ pub fn ClipCraftUi() -> Element {
         .map(|w| w.name.clone())
         .unwrap_or_else(|| "Default".to_string());
 
-    let exclusions = if current_section == NavSection::Settings {
+    let show_onboarding = !settings.onboarding_completed || *replay_onboarding.read();
+    let exclusions = if current_section == NavSection::Settings || show_onboarding {
         service.list_exclusions()
     } else {
         Vec::new()
@@ -237,7 +240,7 @@ pub fn ClipCraftUi() -> Element {
         entries.truncate(limit);
     }
 
-    let theme_attr = settings.theme.as_str();
+    let theme_attr = crate::system::theme::resolve_theme_attr(settings.theme);
     let accent_attr = settings.accent_color.as_str();
     let density_attr = settings.layout_density.as_str();
     let card_size_attr = settings.card_size.as_str();
@@ -330,6 +333,43 @@ pub fn ClipCraftUi() -> Element {
 
     let svc_focus_sync = service.clone();
     let svc_hover_sync = service.clone();
+    let svc_ob_add_ex = service.clone();
+    let svc_ob_rem_ex = service.clone();
+    let svc_ob_done = service.clone();
+    let svc_ob_skip = service.clone();
+
+    if show_onboarding {
+        return rsx! {
+            style { "{crate::ui::compiled_stylesheet()}" }
+            OnboardingFlow {
+                initial_settings: settings.clone(),
+                exclusions: exclusions,
+                standalone: false,
+                on_add_exclusion: move |app_name: String| {
+                    if svc_ob_add_ex.add_exclusion(&app_name).is_ok() {
+                        revision_tick.set(svc_ob_add_ex.revision());
+                    }
+                },
+                on_remove_exclusion: move |id: i64| {
+                    if svc_ob_rem_ex.remove_exclusion(id).is_ok() {
+                        revision_tick.set(svc_ob_rem_ex.revision());
+                    }
+                },
+                on_complete: move |final_settings: UserSettings| {
+                    let _ = svc_ob_done.save_settings(&final_settings);
+                    replay_onboarding.set(false);
+                    revision_tick.set(svc_ob_done.revision());
+                },
+                on_skip: move |_| {
+                    let mut next = svc_ob_skip.get_settings();
+                    next.onboarding_completed = true;
+                    let _ = svc_ob_skip.save_settings(&next);
+                    replay_onboarding.set(false);
+                    revision_tick.set(svc_ob_skip.revision());
+                },
+            }
+        };
+    }
 
     rsx! {
         style { "{crate::ui::compiled_stylesheet()}" }
@@ -519,10 +559,10 @@ pub fn ClipCraftUi() -> Element {
                 },
                 on_toggle_theme: move |_| {
                     let mut next = svc_theme.get_settings();
-                    next.theme = if next.theme == ThemeMode::Light {
-                        ThemeMode::Dark
-                    } else {
+                    next.theme = if crate::system::theme::is_effective_dark(next.theme) {
                         ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
                     };
                     let _ = svc_theme.save_settings(&next);
                     revision_tick.set(svc_theme.revision());
@@ -921,6 +961,9 @@ pub fn ClipCraftUi() -> Element {
                                 }
                                 Err(e) => show_toast(&e),
                             }
+                        },
+                        on_replay_onboarding: move |_| {
+                            replay_onboarding.set(true);
                         },
                     }
                 }

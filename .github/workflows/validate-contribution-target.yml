@@ -1,0 +1,58 @@
+name: Validate Contribution Target Branch
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+    branches:
+      - '**'
+
+# Minimal permissions: metadata inspection only; never checks out or executes fork code
+permissions: {}
+
+jobs:
+  validate-target:
+    name: Enforce External PR Target (test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check pull request base branch policy
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          set -euo pipefail
+          echo "Base branch: ${BASE_REF}"
+          echo "Head branch: ${HEAD_REF}"
+          echo "From fork:   ${IS_FORK}"
+
+          if [ "${IS_FORK}" = "true" ]; then
+            if [ "${BASE_REF}" = "test" ]; then
+              echo "PASS: External contributor pull request targets 'test'."
+              exit 0
+            fi
+
+            if [ "${BASE_REF}" = "main" ]; then
+              echo "::error::Pull requests targeting \`main\` from external contributors will not be accepted. Please change the base branch to \`test\`."
+            else
+              echo "::error::External contributor pull requests must target \`test\` (got \`${BASE_REF}\`). Please change the base branch to \`test\`."
+            fi
+            exit 1
+          fi
+
+          if [ "${BASE_REF}" = "test" ]; then
+            echo "PASS: Internal pull request targets 'test'."
+            exit 0
+          fi
+
+          if [ "${BASE_REF}" = "main" ] && [ "${HEAD_REF}" = "test" ]; then
+            echo "PASS: Maintainer release promotion PR from 'test' to 'main'."
+            echo "Note: GitHub branch protection / rulesets on 'main' must restrict approvals and merges to maintainers."
+            exit 0
+          fi
+
+          echo "::error::Pull requests into \`${BASE_REF}\` from \`${HEAD_REF}\` are blocked. Contributors must target \`test\`, and \`main\` accepts only maintainer promotion PRs from \`test\`."
+          exit 1
