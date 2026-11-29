@@ -426,6 +426,11 @@ pub struct UserSettings {
     pub update_latest_notes: Option<String>,
     pub update_latest_published_at: Option<String>,
     pub update_notified_version: Option<String>,
+    pub update_dismissed_version: Option<String>,
+    pub update_rpm_asset_name: Option<String>,
+    pub update_deb_asset_name: Option<String>,
+    pub update_checksums_asset_name: Option<String>,
+    pub update_checksums_signature_asset_name: Option<String>,
 }
 
 impl Default for UserSettings {
@@ -463,6 +468,11 @@ impl Default for UserSettings {
             update_latest_notes: None,
             update_latest_published_at: None,
             update_notified_version: None,
+            update_dismissed_version: None,
+            update_rpm_asset_name: None,
+            update_deb_asset_name: None,
+            update_checksums_asset_name: None,
+            update_checksums_signature_asset_name: None,
         }
     }
 }

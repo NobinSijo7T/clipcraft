@@ -1168,10 +1168,6 @@ impl AppService {
             if automatic && !settings.automatic_update_checks_enabled {
                 return Ok(());
             }
-            let attempted_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-            self.db
-                .save_update_attempt(&attempted_at)
-                .map_err(|e| e.to_string())?;
         }
         self.bump_revision();
 
@@ -1211,6 +1207,16 @@ impl AppService {
                     &release.notes,
                     &release.published_at,
                     notified_version,
+                    release.rpm_asset.as_ref().map(|asset| asset.name.as_str()),
+                    release.deb_asset.as_ref().map(|asset| asset.name.as_str()),
+                    release
+                        .checksums_asset
+                        .as_ref()
+                        .map(|asset| asset.name.as_str()),
+                    release
+                        .checksums_signature_asset
+                        .as_ref()
+                        .map(|asset| asset.name.as_str()),
                 )
                 .map_err(|e| e.to_string())?;
             should_notify

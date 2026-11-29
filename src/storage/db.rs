@@ -1096,6 +1096,21 @@ impl Database {
                 "update_notified_version" => {
                     settings.update_notified_version = (!v.is_empty()).then_some(v)
                 }
+                "update_dismissed_version" => {
+                    settings.update_dismissed_version = (!v.is_empty()).then_some(v)
+                }
+                "update_rpm_asset_name" => {
+                    settings.update_rpm_asset_name = (!v.is_empty()).then_some(v)
+                }
+                "update_deb_asset_name" => {
+                    settings.update_deb_asset_name = (!v.is_empty()).then_some(v)
+                }
+                "update_checksums_asset_name" => {
+                    settings.update_checksums_asset_name = (!v.is_empty()).then_some(v)
+                }
+                "update_checksums_signature_asset_name" => {
+                    settings.update_checksums_signature_asset_name = (!v.is_empty()).then_some(v)
+                }
                 _ => {}
             }
         }
@@ -1165,6 +1180,28 @@ impl Database {
                 "update_notified_version",
                 s.update_notified_version.clone().unwrap_or_default(),
             ),
+            (
+                "update_dismissed_version",
+                s.update_dismissed_version.clone().unwrap_or_default(),
+            ),
+            (
+                "update_rpm_asset_name",
+                s.update_rpm_asset_name.clone().unwrap_or_default(),
+            ),
+            (
+                "update_deb_asset_name",
+                s.update_deb_asset_name.clone().unwrap_or_default(),
+            ),
+            (
+                "update_checksums_asset_name",
+                s.update_checksums_asset_name.clone().unwrap_or_default(),
+            ),
+            (
+                "update_checksums_signature_asset_name",
+                s.update_checksums_signature_asset_name
+                    .clone()
+                    .unwrap_or_default(),
+            ),
         ];
 
         for (k, v) in pairs {
@@ -1176,6 +1213,7 @@ impl Database {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn save_update_cache(
         &self,
         last_checked_at: &str,
@@ -1184,6 +1222,10 @@ impl Database {
         latest_notes: &str,
         latest_published_at: &str,
         notified_version: Option<&str>,
+        rpm_asset_name: Option<&str>,
+        deb_asset_name: Option<&str>,
+        checksums_asset_name: Option<&str>,
+        checksums_signature_asset_name: Option<&str>,
     ) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let now = Utc::now().to_rfc3339();
@@ -1194,6 +1236,16 @@ impl Database {
             ("update_latest_notes", latest_notes),
             ("update_latest_published_at", latest_published_at),
             ("update_notified_version", notified_version.unwrap_or("")),
+            ("update_rpm_asset_name", rpm_asset_name.unwrap_or("")),
+            ("update_deb_asset_name", deb_asset_name.unwrap_or("")),
+            (
+                "update_checksums_asset_name",
+                checksums_asset_name.unwrap_or(""),
+            ),
+            (
+                "update_checksums_signature_asset_name",
+                checksums_signature_asset_name.unwrap_or(""),
+            ),
         ];
 
         for (key, value) in values {
@@ -1202,19 +1254,6 @@ impl Database {
                 params![key, value, now],
             )?;
         }
-        Ok(())
-    }
-
-    pub fn save_update_attempt(&self, last_checked_at: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        conn.execute(
-            "INSERT OR REPLACE INTO user_settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
-            params![
-                "update_last_checked_at",
-                last_checked_at,
-                Utc::now().to_rfc3339()
-            ],
-        )?;
         Ok(())
     }
 
@@ -2320,6 +2359,10 @@ mod tests {
             "Release notes",
             "2026-11-28T10:00:00Z",
             Some("1.2.3"),
+            Some("clipcraft-1.2.3-1.x86_64.rpm"),
+            Some("clipcraft_1.2.3_amd64.deb"),
+            Some("SHA256SUMS"),
+            Some("SHA256SUMS.asc"),
         )
         .unwrap();
 

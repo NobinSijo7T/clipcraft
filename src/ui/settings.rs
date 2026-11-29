@@ -54,7 +54,6 @@ pub fn SettingsView(
     let mut confirm_action = use_signal(|| Option::<(&'static str, bool)>::None);
     let mut show_release_notes = use_signal(|| false);
     let mut show_update_instructions = use_signal(|| false);
-    let mut dismissed_update_version = use_signal(|| Option::<String>::None);
 
     let s_private = settings.clone();
     let s_sensitive = settings.clone();
@@ -88,9 +87,9 @@ pub fn SettingsView(
     };
     let last_checked = format_update_datetime(settings.update_last_checked_at.as_deref());
     let release_date = format_update_datetime(settings.update_latest_published_at.as_deref());
-    let update_dismissed = latest_version.as_ref().is_some_and(|version| {
-        dismissed_update_version.read().as_deref() == Some(version.as_str())
-    });
+    let update_dismissed = latest_version
+        .as_ref()
+        .is_some_and(|version| settings.update_dismissed_version.as_deref() == Some(version));
 
     rsx! {
         div { class: "workspace",
@@ -198,7 +197,11 @@ pub fn SettingsView(
                                 class: "btn",
                                 onclick: {
                                     let version = latest_version.clone().unwrap_or_default();
-                                    move |_| dismissed_update_version.set(Some(version.clone()))
+                                    let mut next = settings.clone();
+                                    move |_| {
+                                        next.update_dismissed_version = Some(version.clone());
+                                        on_save.call(next.clone());
+                                    }
                                 },
                                 "Dismiss"
                             }
@@ -210,16 +213,85 @@ pub fn SettingsView(
                         }
                         if *show_update_instructions.read() {
                             div { class: "settings-subheading", "Update without automatic installation" }
-                            p { class: "setting-desc",
-                                "ClipCraft cannot reliably determine whether this copy came from a configured package repository. Follow the matching instructions manually; these commands are never run by ClipCraft."
+                            match crate::system::update::detect_installation_source() {
+                                crate::system::update::InstallationSource::OfficialRpmRepository => rsx! {
+                                    div { class: "update-release-notes",
+                                        strong { "Update through Fedora DNF" }
+                                        pre { "sudo dnf upgrade --refresh clipcraft" }
+                                        p { class: "setting-desc", "Run this command only in your terminal. ClipCraft never executes or elevates package commands." }
+                                    }
+                                },
+                                crate::system::update::InstallationSource::OfficialAptRepository => rsx! {
+                                    div { class: "update-release-notes",
+                                        strong { "Update through APT" }
+                                        pre { "sudo apt update\nsudo apt install --only-upgrade clipcraft" }
+                                        p { class: "setting-desc", "Run these commands only in your terminal. ClipCraft never executes or elevates package commands." }
+                                    }
+                                },
+                                crate::system::update::InstallationSource::StandaloneRpm => rsx! {
+                                    div { class: "update-release-notes",
+                                        p { "ClipCraft appears to be installed without the official DNF repository." }
+                                        p { "Download the verified package below, verify SHA256SUMS and its detached signature using the published ClipCraft signing-key fingerprint, then run:" }
+                                        pre {
+                                            if let Some(name) = settings.update_rpm_asset_name.as_deref() {
+                                                "sudo dnf install ./"
+                                                "{name}"
+                                            } else {
+                                                "sudo dnf install ./clipcraft-VERSION.x86_64.rpm"
+                                            }
+                                        }
+                                    }
+                                },
+                                crate::system::update::InstallationSource::StandaloneDeb => rsx! {
+                                    div { class: "update-release-notes",
+                                        p { "ClipCraft appears to be installed without the official APT repository." }
+                                        p { "Download the verified package below, verify SHA256SUMS and its detached signature using the published ClipCraft signing-key fingerprint, then run:" }
+                                        pre {
+                                            if let Some(name) = settings.update_deb_asset_name.as_deref() {
+                                                "sudo apt install ./"
+                                                "{name}"
+                                            } else {
+                                                "sudo apt install ./clipcraft_VERSION_amd64.deb"
+                                            }
+                                        }
+                                    }
+                                },
+                                crate::system::update::InstallationSource::Unknown => rsx! {
+                                    div { class: "update-release-notes",
+                                        p { "Installation source could not be determined. Choose the appropriate update method for your system." }
+                                        strong { "RPM / Fedora" }
+                                        pre { "sudo dnf upgrade --refresh clipcraft" }
+                                        strong { "DEB / Debian or Ubuntu" }
+                                        pre { "sudo apt update\nsudo apt install --only-upgrade clipcraft" }
+                                    }
+                                },
                             }
-                            div { class: "update-release-notes",
-                                strong { "Fedora / RPM repository" }
-                                pre { "sudo dnf upgrade --refresh clipcraft" }
-                                strong { "Debian / Ubuntu / APT repository" }
-                                pre { "sudo apt update\nsudo apt install --only-upgrade clipcraft" }
-                                strong { "Standalone package" }
-                                p { "Open the official release, download the matching package, and install it with your package manager. Your clipboard history remains in your user data directory." }
+                            if settings.update_checksums_asset_name.is_some() {
+                                div { class: "setting-desc",
+                                    "Verification files: "
+                                    if let Some(checksums) = settings.update_checksums_asset_name.as_deref() {
+                                        span { "{checksums}" }
+                                    }
+                                    if let Some(signature) = settings.update_checksums_signature_asset_name.as_deref() {
+                                        " and {signature}"
+                                    }
+                                }
+                            }
+                        }
+                        if update_available && update_dismissed {
+                            div { style: "display: flex; align-items: center; gap: 8px;",
+                                span { class: "setting-desc", "This update was dismissed." }
+                                button {
+                                    class: "btn",
+                                    onclick: {
+                                        let mut next = settings.clone();
+                                        move |_| {
+                                            next.update_dismissed_version = None;
+                                            on_save.call(next.clone());
+                                        }
+                                    },
+                                    "View Update Again"
+                                }
                             }
                         }
                     }

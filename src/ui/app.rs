@@ -165,6 +165,15 @@ pub fn ClipCraftUi() -> Element {
     let current_section = *active_section.read();
     let settings = service.get_settings();
     let auto_update_checks_enabled = settings.automatic_update_checks_enabled;
+    let update_banner = settings
+        .update_latest_version
+        .as_deref()
+        .filter(|latest| {
+            crate::system::update::is_newer_version(env!("CARGO_PKG_VERSION"), latest)
+                .unwrap_or(false)
+        })
+        .filter(|latest| settings.update_dismissed_version.as_deref() != Some(*latest))
+        .map(str::to_string);
     let svc_startup_update_check = service.clone();
     use_effect(move || {
         if auto_update_checks_enabled && !*startup_update_check_started.read() {
@@ -355,6 +364,7 @@ pub fn ClipCraftUi() -> Element {
     let svc_backup = service.clone();
     let svc_restore = service.clone();
     let svc_manual_update_check = service.clone();
+    let svc_update_dismiss = service.clone();
     let svc_modal_copy = service.clone();
     let svc_modal_copy_txt = service.clone();
     let svc_modal_replace = service.clone();
@@ -654,6 +664,49 @@ pub fn ClipCraftUi() -> Element {
             }
 
             main { class: "main-area",
+                if let Some(version) = update_banner.clone() {
+                    div {
+                        class: "update-status",
+                        style: "margin-bottom: 12px;",
+                        div {
+                            strong { "Update available: ClipCraft v{version}" }
+                            p { class: "setting-desc",
+                                "Installed v{env!(\"CARGO_PKG_VERSION\")}. Open Settings for release notes and safe update instructions."
+                            }
+                        }
+                        div { style: "display: flex; flex-wrap: wrap; gap: 8px;",
+                            button {
+                                class: "btn",
+                                onclick: move |_| active_section.set(NavSection::Settings),
+                                "Update Instructions"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: {
+                                    let version = version.clone();
+                                    move |_| {
+                                        let _ = crate::system::update::open_official_release(&version);
+                                    }
+                                },
+                                "Open Official Release"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: {
+                                    let version = version.clone();
+                                    move |_| {
+                                        let mut next = svc_update_dismiss.get_settings();
+                                        next.update_dismissed_version = Some(version.clone());
+                                        if svc_update_dismiss.save_settings(&next).is_ok() {
+                                            revision_tick.set(svc_update_dismiss.revision());
+                                        }
+                                    }
+                                },
+                                "Dismiss"
+                            }
+                        }
+                    }
+                }
                 if !matches!(
                     *active_section.read(),
                     NavSection::Settings
