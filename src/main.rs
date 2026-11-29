@@ -81,7 +81,7 @@ fn main() {
         let cfg = Config::new()
             .with_window(window)
             .with_menu(None)
-            .with_close_behaviour(WindowCloseBehaviour::LastWindowExitsApp)
+            .with_close_behaviour(WindowCloseBehaviour::WindowCloses)
             .with_custom_event_handler(|ev, _| {
                 if let TaoEvent::WindowEvent {
                     event: WindowEvent::CloseRequested,
@@ -107,7 +107,7 @@ fn main() {
         let cfg = Config::new()
             .with_window(window)
             .with_menu(None)
-            .with_close_behaviour(WindowCloseBehaviour::LastWindowExitsApp)
+            .with_close_behaviour(WindowCloseBehaviour::WindowCloses)
             .with_custom_event_handler(|ev, _| {
                 if let TaoEvent::WindowEvent {
                     event: WindowEvent::CloseRequested,
@@ -139,7 +139,7 @@ fn main() {
     let cfg = Config::new()
         .with_window(window)
         .with_menu(None)
-        .with_close_behaviour(WindowCloseBehaviour::LastWindowExitsApp)
+        .with_close_behaviour(WindowCloseBehaviour::WindowCloses)
         .with_custom_event_handler(|ev, _| {
             if let TaoEvent::WindowEvent {
                 event: WindowEvent::CloseRequested,
