@@ -3,10 +3,6 @@
 </p>
 
 <p align="center">
-  <img src="packaging/icons/clipcraft-128.png" alt="ClipCraft Logo" width="56" />
-</p>
-
-<p align="center">
   <img src="assets/readme-wordmark.svg" alt="ClipCraft — Local Clipboard Workspace" width="680" />
 </p>
 
