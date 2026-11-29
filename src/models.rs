@@ -414,11 +414,18 @@ pub struct UserSettings {
     pub start_minimized: bool,
     pub run_in_background: bool,
     pub show_notifications: bool,
+    pub automatic_update_checks_enabled: bool,
     pub poll_interval_ms: u64,
     pub active_workspace_id: i64,
     pub palette_shortcut: String,
     pub paste_guard_enabled: bool,
     pub onboarding_completed: bool,
+    pub update_last_checked_at: Option<String>,
+    pub update_latest_version: Option<String>,
+    pub update_latest_title: Option<String>,
+    pub update_latest_notes: Option<String>,
+    pub update_latest_published_at: Option<String>,
+    pub update_notified_version: Option<String>,
 }
 
 impl Default for UserSettings {
@@ -444,11 +451,18 @@ impl Default for UserSettings {
             start_minimized: false,
             run_in_background: true,
             show_notifications: false,
+            automatic_update_checks_enabled: false,
             poll_interval_ms: 500,
             active_workspace_id: 1,
             palette_shortcut: "<Control><Alt>k".to_string(),
             paste_guard_enabled: true,
             onboarding_completed: false,
+            update_last_checked_at: None,
+            update_latest_version: None,
+            update_latest_title: None,
+            update_latest_notes: None,
+            update_latest_published_at: None,
+            update_notified_version: None,
         }
     }
 }

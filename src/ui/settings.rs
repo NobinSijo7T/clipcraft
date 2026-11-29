@@ -6,6 +6,18 @@ use crate::ui::format_bytes;
 use crate::ui::shortcuts_ui::{KeycapList, ShortcutCaptureModal};
 use dioxus::prelude::*;
 
+fn format_update_datetime(value: Option<&str>) -> String {
+    value
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .map(|datetime| {
+            datetime
+                .with_timezone(&chrono::Local)
+                .format("%d %B %Y, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "Not checked".to_string())
+}
+
 #[component]
 pub fn SettingsView(
     settings: UserSettings,
@@ -22,6 +34,10 @@ pub fn SettingsView(
     on_backup: EventHandler<String>,
     on_restore: EventHandler<String>,
     on_replay_onboarding: EventHandler<()>,
+    on_check_updates: EventHandler<()>,
+    on_open_release: EventHandler<String>,
+    checking_updates: bool,
+    update_check_error: Option<String>,
 ) -> Element {
     let mut new_app = use_signal(String::new);
     let mut capture_target = use_signal(|| Option::<(&'static str, &'static str, String)>::None);
@@ -36,6 +52,9 @@ pub fn SettingsView(
         format!("{}/clipcraft-backup.db", home)
     });
     let mut confirm_action = use_signal(|| Option::<(&'static str, bool)>::None);
+    let mut show_release_notes = use_signal(|| false);
+    let mut show_update_instructions = use_signal(|| false);
+    let mut dismissed_update_version = use_signal(|| Option::<String>::None);
 
     let s_private = settings.clone();
     let s_sensitive = settings.clone();
@@ -52,6 +71,26 @@ pub fn SettingsView(
     let s_img_limit = settings.clone();
     let s_paste_guard = settings.clone();
     let s_shortcuts = settings.clone();
+    let s_updates = settings.clone();
+
+    let installed_version = env!("CARGO_PKG_VERSION");
+    let latest_version = settings.update_latest_version.clone();
+    let update_available = latest_version
+        .as_deref()
+        .and_then(|latest| crate::system::update::is_newer_version(installed_version, latest).ok())
+        .unwrap_or(false);
+    let update_status = if update_available {
+        "A newer stable version is available"
+    } else if latest_version.is_some() {
+        "No newer stable version found"
+    } else {
+        "Not checked yet"
+    };
+    let last_checked = format_update_datetime(settings.update_last_checked_at.as_deref());
+    let release_date = format_update_datetime(settings.update_latest_published_at.as_deref());
+    let update_dismissed = latest_version.as_ref().is_some_and(|version| {
+        dismissed_update_version.read().as_deref() == Some(version.as_str())
+    });
 
     rsx! {
         div { class: "workspace",
@@ -64,7 +103,147 @@ pub fn SettingsView(
 
             div { class: "settings-grid",
                 div { class: "settings-card",
-                    h3 { "Privacy & Security" }
+                    div { class: "settings-card-heading",
+                        h3 { "General" }
+                        p { class: "settings-card-description", "Choose how ClipCraft checks for stable releases." }
+                    }
+
+                    div { class: "settings-subheading", "Updates" }
+                    div { class: "setting-row",
+                        div {
+                            div { "Automatically check for updates" }
+                            div { class: "setting-desc",
+                                "Check for stable versions at app startup, no more than once every 24 hours. Checks never install packages."
+                            }
+                        }
+                        button {
+                            class: "toggle-row-switch update-check-toggle",
+                            role: "switch",
+                            "aria-label": "Automatically check for updates",
+                            "aria-checked": if settings.automatic_update_checks_enabled { "true" } else { "false" },
+                            onclick: move |_| {
+                                let mut next = s_updates.clone();
+                                next.automatic_update_checks_enabled = !next.automatic_update_checks_enabled;
+                                on_save.call(next);
+                            },
+                            span {
+                                class: if settings.automatic_update_checks_enabled {
+                                    "switch-track is-on"
+                                } else {
+                                    "switch-track"
+                                },
+                                span { class: "switch-thumb" }
+                            }
+                        }
+                    }
+
+                    div { class: "update-status",
+                        div {
+                            span { class: "update-status-label", "Installed version" }
+                            span { "v{installed_version}" }
+                        }
+                        div {
+                            span { class: "update-status-label", "Latest known version" }
+                            if let Some(version) = latest_version.as_deref() {
+                                span { "v{version}" }
+                            } else {
+                                span { "Unknown" }
+                            }
+                        }
+                        div {
+                            span { class: "update-status-label", "Last checked" }
+                            span { "{last_checked}" }
+                        }
+                        div {
+                            span { class: "update-status-label", "Update status" }
+                            span { "{update_status}" }
+                        }
+                    }
+
+                    if update_available && !update_dismissed {
+                        div { class: "setting-desc",
+                            "{settings.update_latest_title.as_deref().unwrap_or(\"Stable update available\")}"
+                            if settings.update_latest_published_at.is_some() {
+                                " · released {release_date}"
+                            }
+                        }
+                        div { style: "display: flex; flex-wrap: wrap; gap: 8px;",
+                            button {
+                                class: "btn",
+                                "aria-pressed": if *show_release_notes.read() { "true" } else { "false" },
+                                onclick: move |_| {
+                                    let is_visible = *show_release_notes.read();
+                                    show_release_notes.set(!is_visible);
+                                },
+                                if *show_release_notes.read() { "Hide Release Notes" } else { "View Release Notes" }
+                            }
+                            button {
+                                class: "btn",
+                                onclick: {
+                                    let version = latest_version.clone().unwrap_or_default();
+                                    move |_| on_open_release.call(version.clone())
+                                },
+                                "Open Official Release"
+                            }
+                            button {
+                                class: "btn",
+                                "aria-pressed": if *show_update_instructions.read() { "true" } else { "false" },
+                                onclick: move |_| {
+                                    let is_visible = *show_update_instructions.read();
+                                    show_update_instructions.set(!is_visible);
+                                },
+                                "Package Manager Instructions"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: {
+                                    let version = latest_version.clone().unwrap_or_default();
+                                    move |_| dismissed_update_version.set(Some(version.clone()))
+                                },
+                                "Dismiss"
+                            }
+                        }
+                        if *show_release_notes.read() {
+                            pre { class: "update-release-notes",
+                                "{settings.update_latest_notes.as_deref().unwrap_or(\"No release notes were published.\")}"
+                            }
+                        }
+                        if *show_update_instructions.read() {
+                            div { class: "settings-subheading", "Update without automatic installation" }
+                            p { class: "setting-desc",
+                                "ClipCraft cannot reliably determine whether this copy came from a configured package repository. Follow the matching instructions manually; these commands are never run by ClipCraft."
+                            }
+                            div { class: "update-release-notes",
+                                strong { "Fedora / RPM repository" }
+                                pre { "sudo dnf upgrade --refresh clipcraft" }
+                                strong { "Debian / Ubuntu / APT repository" }
+                                pre { "sudo apt update\nsudo apt install --only-upgrade clipcraft" }
+                                strong { "Standalone package" }
+                                p { "Open the official release, download the matching package, and install it with your package manager. Your clipboard history remains in your user data directory." }
+                            }
+                        }
+                    }
+
+                    if let Some(error) = update_check_error.as_deref() {
+                        p { class: "update-error", "{error}" }
+                    }
+
+                    div { class: "setting-row",
+                        div { class: "setting-desc", "Manual checks work even when automatic checks are disabled." }
+                        button {
+                            class: "btn btn-primary",
+                            disabled: checking_updates,
+                            onclick: move |_| on_check_updates.call(()),
+                            if checking_updates { "Checking…" } else { "Check for Updates" }
+                        }
+                    }
+                }
+
+                div { class: "settings-card",
+                    div { class: "settings-card-heading",
+                        h3 { "Privacy & Security" }
+                        p { class: "settings-card-description", "Protect sensitive data and control what gets recorded." }
+                    }
 
                     div { class: "setting-row",
                         div {
@@ -135,7 +314,7 @@ pub fn SettingsView(
                     }
 
                     div {
-                        div { style: "margin-bottom: 6px;", "Excluded Applications" }
+                        div { class: "settings-subheading", "Excluded Applications" }
                         div { style: "display: flex; gap: 8px; margin-bottom: 10px;",
                             input {
                                 class: "text-input",
@@ -174,7 +353,10 @@ pub fn SettingsView(
                 }
 
                 div { class: "settings-card",
-                    h3 { "Retention & Image Storage" }
+                    div { class: "settings-card-heading",
+                        h3 { "Storage & Retention" }
+                        p { class: "settings-card-description", "Choose how long history is kept and manage image storage." }
+                    }
 
                     div { class: "setting-row",
                         div {
@@ -220,6 +402,7 @@ pub fn SettingsView(
                         }
                     }
 
+                    div { class: "settings-subheading", "Clear stored data" }
                     div { class: "setting-row",
                         button {
                             class: "btn btn-danger",
@@ -235,7 +418,10 @@ pub fn SettingsView(
                 }
 
                 div { class: "settings-card",
-                    h3 { "Appearance & Layout" }
+                    div { class: "settings-card-heading",
+                        h3 { "Appearance & Layout" }
+                        p { class: "settings-card-description", "Choose a theme and adjust how clipboard items are displayed." }
+                    }
 
                     div { class: "setting-row",
                         div { "Theme" }
@@ -299,7 +485,10 @@ pub fn SettingsView(
                 }
 
                 div { class: "settings-card",
-                    h3 { "Desktop & Global Shortcuts" }
+                    div { class: "settings-card-heading",
+                        h3 { "Desktop & Shortcuts" }
+                        p { class: "settings-card-description", "Set startup behavior, notifications, and keyboard controls." }
+                    }
 
                     div { class: "setting-row",
                         div { "Launch on Startup" }
@@ -421,10 +610,12 @@ pub fn SettingsView(
                 }
 
                 div { class: "settings-card",
-                    h3 { "Export, Import & Safe Backup" }
-                    div { class: "setting-desc",
-                        "Files are written locally and never overwrite existing backups."
+                    div { class: "settings-card-heading",
+                        h3 { "Backups & Data" }
+                        p { class: "settings-card-description", "Export workspace data or create a local database backup." }
                     }
+                    div { class: "settings-subheading", "Export & Import" }
+                    div { class: "settings-field-label", "Export file path" }
                     input {
                         class: "text-input",
                         value: "{export_path}",
@@ -461,6 +652,11 @@ pub fn SettingsView(
 
                     div { class: "menu-divider" }
 
+                    div { class: "settings-subheading", "Backup & Restore" }
+                    div { class: "setting-desc",
+                        "Backups are stored locally and never overwrite existing files."
+                    }
+                    div { class: "settings-field-label", "Database backup path" }
                     input {
                         class: "text-input",
                         value: "{backup_path}",

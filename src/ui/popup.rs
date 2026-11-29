@@ -24,7 +24,9 @@ fn copy_paste_and_exit(service: AppService, entry_id: i64) {
 #[component]
 pub fn QuickPopupUi() -> Element {
     let service = use_context::<AppService>();
+    let theme = service.get_settings().theme;
     use_effect(move || {
+        crate::ui::configure_gtk_theme(theme);
         crate::ui::configure_gtk_window_controls();
     });
     let settings = service.get_settings();

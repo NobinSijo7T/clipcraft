@@ -1,0 +1,574 @@
+name: ClipCraft CI and Stable Releases
+
+on:
+  push:
+    branches:
+      - main
+      - test
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+      - test
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate source and dependencies
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-features --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Audit Rust dependencies
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+  build-rpm:
+    name: Build and upgrade-test Fedora RPM
+    needs: validate
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:43
+    steps:
+      - name: Install Fedora build and packaging dependencies
+        run: |
+          dnf install -y \
+            gcc gcc-c++ make cmake pkgconf-pkg-config \
+            sqlite-devel openssl-devel gtk3-devel webkit2gtk4.1-devel \
+            libsoup3-devel javascriptcoregtk4.1-devel libxdo-devel \
+            rpm-build rpmdevtools desktop-file-utils librsvg2-tools \
+            hicolor-icon-theme wl-clipboard libnotify xdg-utils \
+            tar gzip rsync curl ca-certificates git xz
+
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: fedora43-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: fedora43-cargo-
+
+      - name: Build two package revisions for upgrade validation
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          PKG_RELEASE=1 ./packaging/build-rpm.sh
+          PKG_RELEASE=2 ./packaging/build-rpm.sh
+
+      - name: Validate RPM metadata and test install/upgrade
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -nE 's/^version = "([^"]+)".*/\1/p' Cargo.toml | head -n1)"
+          RPM_OLD="$(find dist -maxdepth 1 -type f -name "clipcraft-${VERSION}-1.*.rpm" -print -quit)"
+          RPM_NEW="$(find dist -maxdepth 1 -type f -name "clipcraft-${VERSION}-2.*.rpm" -print -quit)"
+          test -s "${RPM_OLD}"
+          test -s "${RPM_NEW}"
+
+          rpm -qip "${RPM_NEW}"
+          rpm -qp --requires "${RPM_NEW}"
+          test "$(rpm -qp --queryformat '%{NAME}' "${RPM_NEW}")" = clipcraft
+          test "$(rpm -qp --queryformat '%{VERSION}' "${RPM_NEW}")" = "${VERSION}"
+          test "$(rpm -qp --queryformat '%{ARCH}' "${RPM_NEW}")" = "$(uname -m)"
+
+          mkdir -p "${HOME}/.local/share/clipcraft"
+          printf 'preserve-me\n' > "${HOME}/.local/share/clipcraft/upgrade-sentinel"
+          dnf install -y --nogpgcheck "${RPM_OLD}"
+          dnf upgrade -y --nogpgcheck "${RPM_NEW}"
+          rpm -q --queryformat '%{RELEASE}\n' clipcraft | grep -Eq '^2([.]|$)'
+          test "$(cat "${HOME}/.local/share/clipcraft/upgrade-sentinel")" = preserve-me
+          desktop-file-validate /usr/share/applications/clipcraft.desktop
+          if ldd /usr/bin/clipcraft | grep -q 'not found'; then
+            ldd /usr/bin/clipcraft
+            exit 1
+          fi
+
+      - name: Upload RPM package
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipcraft-rpm
+          path: dist/clipcraft-*-2.*.rpm
+          if-no-files-found: error
+          retention-days: 14
+
+  build-deb:
+    name: Build and upgrade-test Debian package
+    needs: validate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Debian/Ubuntu build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y \
+            build-essential pkg-config \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev libxdo-dev desktop-file-utils \
+            dpkg-dev wl-clipboard libnotify-bin hicolor-icon-theme
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ubuntu2404-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ubuntu2404-cargo-
+
+      - name: Build Debian package
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          SKIP_CARGO_BUILD=1 ./packaging/build-deb.sh
+
+      - name: Validate DEB metadata and test fresh install/upgrade/removal
+        run: |
+          set -euo pipefail
+          RAW_VERSION="$(sed -nE 's/^version = "([^"]+)".*/\1/p' Cargo.toml | head -n1)"
+          DEB_VERSION="${RAW_VERSION//-/\~}"
+          DEB_FILE="dist/clipcraft_${DEB_VERSION}_amd64.deb"
+          test -s "${DEB_FILE}"
+          dpkg-deb --info "${DEB_FILE}"
+          dpkg-deb --contents "${DEB_FILE}"
+          test "$(dpkg-deb -f "${DEB_FILE}" Package)" = clipcraft
+          test "$(dpkg-deb -f "${DEB_FILE}" Version)" = "${DEB_VERSION}"
+          test "$(dpkg-deb -f "${DEB_FILE}" Architecture)" = amd64
+
+          mkdir -p "${HOME}/.local/share/clipcraft"
+          printf 'preserve-me\n' > "${HOME}/.local/share/clipcraft/upgrade-sentinel"
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "${STAGE}"' EXIT
+          mkdir "${STAGE}/old-package"
+          dpkg-deb --extract "${DEB_FILE}" "${STAGE}/old-package"
+          dpkg-deb --control "${DEB_FILE}" "${STAGE}/old-package/DEBIAN"
+          sed -i "s/^Version: ${DEB_VERSION}$/Version: ${DEB_VERSION}~ci1/" "${STAGE}/old-package/DEBIAN/control"
+          dpkg-deb --build --root-owner-group "${STAGE}/old-package" "${STAGE}/clipcraft-old.deb"
+
+          sudo apt-get install -y "${STAGE}/clipcraft-old.deb"
+          sudo apt-get install -y "${DEB_FILE}"
+          test "$(dpkg-query -W -f='${Version}' clipcraft)" = "${DEB_VERSION}"
+          test "$(cat "${HOME}/.local/share/clipcraft/upgrade-sentinel")" = preserve-me
+          desktop-file-validate /usr/share/applications/clipcraft.desktop
+          if ldd /usr/bin/clipcraft | grep -q 'not found'; then
+            ldd /usr/bin/clipcraft
+            exit 1
+          fi
+          sudo apt-get remove -y clipcraft
+          test "$(cat "${HOME}/.local/share/clipcraft/upgrade-sentinel")" = preserve-me
+
+      - name: Upload DEB package
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipcraft-deb
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-main-build:
+    name: Publish latest main build preview
+    needs:
+      - validate
+      - build-rpm
+      - build-deb
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: clipcraft-main-preview
+      cancel-in-progress: false
+    steps:
+      - name: Download RPM package
+        uses: actions/download-artifact@v4
+        with:
+          name: clipcraft-rpm
+          path: release-assets
+
+      - name: Download DEB package
+        uses: actions/download-artifact@v4
+        with:
+          name: clipcraft-deb
+          path: release-assets
+
+      - name: Generate preview checksums and notes
+        env:
+          RELEASE_TAG: main-build-${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum ./*.rpm ./*.deb > SHA256SUMS)
+          {
+            printf 'This is an unsigned development preview from commit `%s` on `main`.\n\n' "${COMMIT_SHA}"
+            printf '**Do not use this prerelease as a stable installation.** Automatic update checks only consider stable version tags.\n\n'
+            printf 'Packages were built by [GitHub Actions run #%s](%s/%s/actions/runs/%s).\n' \
+              "${RUN_ID}" "${SERVER_URL}" "${REPOSITORY}" "${RUN_ID}"
+          } > release-assets/release_notes.md
+
+      - name: Publish rolling main prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: main-build-${{ github.run_id }}
+          target_commitish: ${{ github.sha }}
+          name: ClipCraft main preview (${{ github.sha }})
+          prerelease: true
+          draft: false
+          make_latest: false
+          body_path: release-assets/release_notes.md
+          generate_release_notes: false
+          overwrite_files: true
+          files: |
+            release-assets/*.rpm
+            release-assets/*.deb
+            release-assets/SHA256SUMS
+            release-assets/release_notes.md
+
+      - name: Delete older main preview releases
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const releases = await github.paginate(
+              github.rest.repos.listReleases,
+              { ...context.repo, per_page: 100 },
+            );
+            const previews = releases
+              .filter((release) =>
+                release.prerelease &&
+                release.published_at &&
+                /^main-build-\d+$/.test(release.tag_name)
+              )
+              .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at));
+            for (const release of previews.slice(1)) {
+              core.info(`Deleting old main preview ${release.tag_name}; retaining its Git tag.`);
+              await github.rest.repos.deleteRelease({
+                ...context.repo,
+                release_id: release.id,
+              });
+            }
+
+  validate-release-tag:
+    name: Validate stable release tag
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require an approved main commit and matching version
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if ! [[ "${TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Stable release tags must use vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          git fetch origin main:refs/remotes/origin/main
+          TAG_COMMIT="$(git rev-parse "${TAG}^{commit}")"
+          test "${TAG_COMMIT}" = "${GITHUB_SHA}"
+          if ! git merge-base --is-ancestor "${TAG_COMMIT}" origin/main; then
+            echo "::error::Stable releases must point to a commit reachable from main."
+            exit 1
+          fi
+          CARGO_VERSION="$(sed -nE 's/^version = "([^"]+)".*/\1/p' Cargo.toml | head -n1)"
+          if [ "${TAG}" != "v${CARGO_VERSION}" ]; then
+            echo "::error::Tag ${TAG} does not match Cargo version ${CARGO_VERSION}."
+            exit 1
+          fi
+
+  publish-release:
+    name: Sign, publish repositories, and release
+    needs:
+      - validate
+      - build-rpm
+      - build-deb
+      - validate-release-tag
+    if: startsWith(github.ref, 'refs/tags/v') && needs.validate-release-tag.result == 'success'
+    runs-on: ubuntu-24.04
+    environment:
+      name: stable-release
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    concurrency:
+      group: clipcraft-stable-release
+      cancel-in-progress: false
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download RPM package
+        uses: actions/download-artifact@v4
+        with:
+          name: clipcraft-rpm
+          path: release-assets
+
+      - name: Download DEB package
+        uses: actions/download-artifact@v4
+        with:
+          name: clipcraft-deb
+          path: release-assets
+
+      - name: Reject an already-published tag
+        uses: actions/github-script@v7
+        with:
+          script: |
+            try {
+              const { data: release } = await github.rest.repos.getReleaseByTag({
+                ...context.repo,
+                tag: context.ref.replace("refs/tags/", ""),
+              });
+              if (!release.draft) {
+                core.setFailed("This tag already has a published release; create a new stable version instead.");
+              }
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+
+      - name: Generate CycloneDX SBOM and release notes
+        env:
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+          SERVER_URL: ${{ github.server_url }}
+          PACKAGE_REPO_BASE_URL: ${{ vars.PACKAGE_REPO_BASE_URL }}
+          PACKAGE_SIGNING_KEY_ID: ${{ vars.PACKAGE_SIGNING_KEY_ID }}
+        run: |
+          set -euo pipefail
+          : "${PACKAGE_REPO_BASE_URL:?Configure PACKAGE_REPO_BASE_URL in the protected stable-release environment}"
+          : "${PACKAGE_SIGNING_KEY_ID:?Configure PACKAGE_SIGNING_KEY_ID in the protected stable-release environment}"
+          cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --manifest-path Cargo.toml --format json --override-filename clipcraft-sbom
+          test -s clipcraft-sbom.json
+          mv clipcraft-sbom.json release-assets/clipcraft-sbom.cdx.json
+
+          PREV_TAG="$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -vx "${RELEASE_TAG}" | head -n1 || true)"
+          if [ -n "${PREV_TAG}" ]; then
+            COMMITS="$(git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..${RELEASE_TAG}")"
+            COMPARE_LINK="https://github.com/${REPOSITORY}/compare/${PREV_TAG}...${RELEASE_TAG}"
+          else
+            COMMITS="$(git log --no-merges --pretty=format:'- %s' -n 20 "${RELEASE_TAG}")"
+            COMPARE_LINK="https://github.com/${REPOSITORY}/commits/${RELEASE_TAG}"
+          fi
+          RPM_FILE="$(basename "$(find release-assets -maxdepth 1 -type f -name '*.rpm' -print -quit)")"
+          DEB_FILE="$(basename "$(find release-assets -maxdepth 1 -type f -name '*.deb' -print -quit)")"
+          test -n "${RPM_FILE}"
+          test -n "${DEB_FILE}"
+          {
+            printf '## Release\n\n'
+            printf '%s is a stable ClipCraft release with Linux desktop fixes and improvements.\n\n' "${RELEASE_TAG}"
+            printf '## Changelog\n\n%s\n\n' "${COMMITS}"
+            printf 'Full list of changes: [%s...%s](%s)\n\n' "${PREV_TAG:-initial}" "${RELEASE_TAG}" "${COMPARE_LINK}"
+            printf '## Install from this release\n\n'
+            printf 'Fedora / RPM: `sudo dnf install ./%s`\n\n' "${RPM_FILE}"
+            printf 'Debian / Ubuntu: `sudo apt install ./%s`\n\n' "${DEB_FILE}"
+            printf 'Signed DNF/APT repositories and setup instructions: [%s](%s)\n\n' \
+              "${PACKAGE_REPO_BASE_URL}" "${PACKAGE_REPO_BASE_URL}"
+            printf 'Package signing key fingerprint: `%s`\n\n' "${PACKAGE_SIGNING_KEY_ID}"
+            printf 'Packages were built and tested by [GitHub Actions run #%s](%s/%s/actions/runs/%s).\n' \
+              "${RUN_ID}" "${SERVER_URL}" "${REPOSITORY}" "${RUN_ID}"
+          } > release-assets/release_notes.md
+
+      - name: Sign packages, checksums, and repository metadata
+        env:
+          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+          PACKAGE_SIGNING_KEY_ID: ${{ vars.PACKAGE_SIGNING_KEY_ID }}
+          PACKAGE_REPO_BASE_URL: ${{ vars.PACKAGE_REPO_BASE_URL }}
+        run: |
+          set -euo pipefail
+          : "${PACKAGE_SIGNING_KEY:?Configure the protected stable-release PACKAGE_SIGNING_KEY secret}"
+          : "${PACKAGE_SIGNING_KEY_ID:?Configure the protected stable-release PACKAGE_SIGNING_KEY_ID variable}"
+          : "${PACKAGE_REPO_BASE_URL:?Configure PACKAGE_REPO_BASE_URL after enabling HTTPS GitHub Pages}"
+          if ! [[ "${PACKAGE_SIGNING_KEY_ID}" =~ ^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$ ]]; then
+            echo "::error::PACKAGE_SIGNING_KEY_ID must be the full signing-key fingerprint."
+            exit 1
+          fi
+          export GNUPGHOME="${RUNNER_TEMP}/clipcraft-signing-keyring"
+          install -d -m 700 "${GNUPGHOME}"
+          trap 'rm -rf "${GNUPGHOME}"' EXIT
+          printf '%s\n' "${PACKAGE_SIGNING_KEY}" | gpg --batch --import
+          gpg --batch --list-secret-keys "${PACKAGE_SIGNING_KEY_ID}" >/dev/null
+
+          sudo apt-get update
+          sudo apt-get install -y rpm createrepo-c apt-utils dpkg-dev gnupg
+          RPM_FILE="$(find release-assets -maxdepth 1 -type f -name '*.rpm' -print -quit)"
+          test -s "${RPM_FILE}"
+          rpmsign --addsign \
+            --define "_gpg_name ${PACKAGE_SIGNING_KEY_ID}" \
+            --define "_gpg_path ${GNUPGHOME}" \
+            "${RPM_FILE}"
+
+          (cd release-assets && sha256sum ./*.rpm ./*.deb > SHA256SUMS)
+          gpg --batch --yes --local-user "${PACKAGE_SIGNING_KEY_ID}" \
+            --armor --detach-sign \
+            --output release-assets/SHA256SUMS.asc \
+            release-assets/SHA256SUMS
+
+          mkdir repo-site
+          bash packaging/build-repositories.sh \
+            "$(find release-assets -maxdepth 1 -type f -name '*.rpm' -print -quit)" \
+            "$(find release-assets -maxdepth 1 -type f -name '*.deb' -print -quit)" \
+            repo-site
+          cp repo-site/keys/clipcraft-signing-key.asc release-assets/
+          cp release-assets/SHA256SUMS release-assets/SHA256SUMS.asc \
+            release-assets/clipcraft-sbom.cdx.json release-assets/release_notes.md repo-site/
+          gpg --batch --yes --verify release-assets/SHA256SUMS.asc release-assets/SHA256SUMS
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload signed package repository
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: repo-site
+
+      - name: Create draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ClipCraft ${{ github.ref_name }}
+          draft: true
+          body_path: release-assets/release_notes.md
+          generate_release_notes: false
+          overwrite_files: true
+          files: |
+            release-assets/*.rpm
+            release-assets/*.deb
+            release-assets/SHA256SUMS
+            release-assets/SHA256SUMS.asc
+            release-assets/clipcraft-signing-key.asc
+            release-assets/clipcraft-sbom.cdx.json
+            release-assets/release_notes.md
+
+      - name: Deploy signed repositories to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Verify configured repository URL
+        env:
+          PACKAGE_REPO_BASE_URL: ${{ vars.PACKAGE_REPO_BASE_URL }}
+          DEPLOYED_PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          set -euo pipefail
+          if [ "${PACKAGE_REPO_BASE_URL%/}" != "${DEPLOYED_PAGE_URL%/}" ]; then
+            echo "::error::PACKAGE_REPO_BASE_URL must match the deployed GitHub Pages URL."
+            exit 1
+          fi
+
+      - name: Publish stable GitHub Release after repository deployment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const tag = context.ref.replace("refs/tags/", "");
+            const { data: release } = await github.rest.repos.getReleaseByTag({
+              ...context.repo,
+              tag,
+            });
+            await github.rest.repos.updateRelease({
+              ...context.repo,
+              release_id: release.id,
+              draft: false,
+              prerelease: false,
+            });
+
+      - name: Verify published release assets
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const tag = context.ref.replace("refs/tags/", "");
+            const { data: release } = await github.rest.repos.getReleaseByTag({
+              ...context.repo,
+              tag,
+            });
+            const assets = await github.paginate(
+              github.rest.repos.listReleaseAssets,
+              { ...context.repo, release_id: release.id },
+            );
+            const names = new Set(assets.map((asset) => asset.name));
+            const required = ["SHA256SUMS", "SHA256SUMS.asc", "clipcraft-signing-key.asc", "clipcraft-sbom.cdx.json", "release_notes.md"];
+            if (release.draft || !release.published_at ||
+                ![...names].some((name) => name.endsWith(".rpm")) ||
+                ![...names].some((name) => name.endsWith(".deb")) ||
+                required.some((name) => !names.has(name))) {
+              core.setFailed("Stable release verification failed.");
+            }
+
+      - name: Keep only the latest three stable releases
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const releases = await github.paginate(
+              github.rest.repos.listReleases,
+              { ...context.repo, per_page: 100 },
+            );
+            const stable = releases
+              .filter((release) =>
+                !release.draft &&
+                release.published_at &&
+                /^v\d+\.\d+\.\d+$/.test(release.tag_name)
+              )
+              .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at));
+            for (const release of stable.slice(3)) {
+              core.info(`Deleting old release ${release.tag_name}; retaining its Git tag.`);
+              await github.rest.repos.deleteRelease({
+                ...context.repo,
+                release_id: release.id,
+              });
+            }

@@ -136,6 +136,17 @@ pub fn PixelSproutMark() -> Element {
     }
 }
 
+pub fn configure_gtk_theme(theme: crate::models::ThemeMode) {
+    use gtk::prelude::*;
+
+    let prefer_dark = crate::system::theme::is_effective_dark(theme);
+    if let Some(settings) = gtk::Settings::default() {
+        if settings.is_gtk_application_prefer_dark_theme() != prefer_dark {
+            settings.set_gtk_application_prefer_dark_theme(prefer_dark);
+        }
+    }
+}
+
 pub fn configure_gtk_window_controls() {
     use dioxus::desktop::tao::platform::unix::WindowExtUnix;
     use gtk::prelude::*;
@@ -151,6 +162,21 @@ pub fn configure_gtk_window_controls() {
                         header.set_show_close_button(true);
                         eb.remove(&header);
                         gtk_win.set_titlebar(Some(&header));
+                        header.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
+                        let gtk_win_for_drag = gtk_win.clone();
+                        header.connect_button_press_event(move |_, event| {
+                            if event.button() != 1 {
+                                return gtk::glib::Propagation::Proceed;
+                            }
+                            let (x, y) = event.root();
+                            gtk_win_for_drag.begin_move_drag(
+                                event.button() as i32,
+                                x.round() as i32,
+                                y.round() as i32,
+                                event.time(),
+                            );
+                            gtk::glib::Propagation::Stop
+                        });
                     }
                 }
             }

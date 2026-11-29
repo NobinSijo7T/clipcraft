@@ -27,6 +27,42 @@ fn quit_app() {
     std::process::exit(0);
 }
 
+fn start_update_check(
+    service: AppService,
+    automatic: bool,
+    mut checking: Signal<bool>,
+    mut error_message: Signal<Option<String>>,
+) {
+    if *checking.read() {
+        return;
+    }
+    checking.set(true);
+    error_message.set(None);
+
+    spawn(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            if automatic {
+                service.check_for_updates_automatically()
+            } else {
+                service.check_for_updates_manually()
+            }
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+        checking.set(false);
+
+        if automatic {
+            if let Err(error) = result {
+                tracing::warn!("Automatic update check failed: {error}");
+                error_message.set(Some(format!("Automatic update check failed: {error}")));
+            }
+        } else if let Err(error) = result {
+            error_message.set(Some(error));
+        }
+    });
+}
+
 fn sync_gtk_clipboard(service: AppService) {
     gtk::glib::idle_add_once(move || {
         let cb = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
@@ -82,6 +118,9 @@ pub fn ClipCraftUi() -> Element {
     let mut sidebar_collapsed = use_signal(|| false);
     let mut replay_onboarding = use_signal(|| false);
     let mut guard_prompt = use_signal(|| Option::<(i64, PasteGuardAssessment, String)>::None);
+    let mut startup_update_check_started = use_signal(|| false);
+    let update_checking = use_signal(|| false);
+    let update_check_error = use_signal(|| Option::<String>::None);
 
     // Lazy-loaded view selections
     let mut selected_kit_id = use_signal(|| Option::<i64>::None);
@@ -125,6 +164,26 @@ pub fn ClipCraftUi() -> Element {
     let _rev = *revision_tick.read();
     let current_section = *active_section.read();
     let settings = service.get_settings();
+    let auto_update_checks_enabled = settings.automatic_update_checks_enabled;
+    let svc_startup_update_check = service.clone();
+    use_effect(move || {
+        if auto_update_checks_enabled && !*startup_update_check_started.read() {
+            startup_update_check_started.set(true);
+            start_update_check(
+                svc_startup_update_check.clone(),
+                true,
+                update_checking,
+                update_check_error,
+            );
+        }
+    });
+
+    let gtk_theme = settings.theme;
+    let gtk_revision_tick = revision_tick;
+    use_effect(move || {
+        let _ = *gtk_revision_tick.read();
+        crate::ui::configure_gtk_theme(gtk_theme);
+    });
     let active_ws_id = settings.active_workspace_id;
     let stats = service.get_stats();
     let all_workspaces = service.list_workspaces(true);
@@ -295,6 +354,7 @@ pub fn ClipCraftUi() -> Element {
     let svc_import = service.clone();
     let svc_backup = service.clone();
     let svc_restore = service.clone();
+    let svc_manual_update_check = service.clone();
     let svc_modal_copy = service.clone();
     let svc_modal_copy_txt = service.clone();
     let svc_modal_replace = service.clone();
@@ -356,9 +416,24 @@ pub fn ClipCraftUi() -> Element {
                     }
                 },
                 on_complete: move |final_settings: UserSettings| {
-                    let _ = svc_ob_done.save_settings(&final_settings);
-                    replay_onboarding.set(false);
-                    revision_tick.set(svc_ob_done.revision());
+                    match svc_ob_done.save_settings(&final_settings) {
+                        Ok(()) => {
+                            if final_settings.automatic_update_checks_enabled {
+                                startup_update_check_started.set(true);
+                                start_update_check(
+                                    svc_ob_done.clone(),
+                                    true,
+                                    update_checking,
+                                    update_check_error,
+                                );
+                            }
+                            replay_onboarding.set(false);
+                            revision_tick.set(svc_ob_done.revision());
+                        }
+                        Err(error) => {
+                            tracing::error!("Could not save onboarding settings: {error}");
+                        }
+                    }
                 },
                 on_skip: move |_| {
                     let mut next = svc_ob_skip.get_settings();
@@ -898,9 +973,25 @@ pub fn ClipCraftUi() -> Element {
                         stats: stats,
                         active_workspace_name: active_workspace_name,
                         on_save: move |next| {
-                            if svc_save.save_settings(&next).is_ok() {
-                                revision_tick.set(svc_save.revision());
-                                show_toast("Settings saved");
+                            match svc_save.save_settings(&next) {
+                                Ok(()) => {
+                                    if !auto_update_checks_enabled
+                                        && next.automatic_update_checks_enabled
+                                    {
+                                        startup_update_check_started.set(true);
+                                        start_update_check(
+                                            svc_save.clone(),
+                                            true,
+                                            update_checking,
+                                            update_check_error,
+                                        );
+                                    }
+                                    revision_tick.set(svc_save.revision());
+                                    show_toast("Settings saved");
+                                }
+                                Err(error) => {
+                                    show_toast(&format!("Could not save settings: {error}"));
+                                }
                             }
                         },
                         on_add_exclusion: move |app_name: String| {
@@ -965,6 +1056,21 @@ pub fn ClipCraftUi() -> Element {
                         on_replay_onboarding: move |_| {
                             replay_onboarding.set(true);
                         },
+                        on_check_updates: move |_| {
+                            start_update_check(
+                                svc_manual_update_check.clone(),
+                                false,
+                                update_checking,
+                                update_check_error,
+                            );
+                        },
+                        on_open_release: move |version: String| {
+                            if let Err(error) = crate::system::update::open_official_release(&version) {
+                                show_toast(&error);
+                            }
+                        },
+                        checking_updates: *update_checking.read(),
+                        update_check_error: update_check_error.read().clone(),
                     }
                 }
             }

@@ -200,16 +200,60 @@ pub fn ClipboardCard(
                         ChevronCapsule {}
                     }
                     button {
-                        class: if entry.is_pinned { "btn-icon is-active" } else { "btn-icon" },
+                        class: if entry.is_pinned {
+                            "card-toggle-action pin-toggle is-active"
+                        } else {
+                            "card-toggle-action pin-toggle"
+                        },
                         title: if entry.is_pinned { "Unpin" } else { "Pin" },
+                        "aria-label": if entry.is_pinned { "Unpin clip" } else { "Pin clip" },
+                        "aria-pressed": if entry.is_pinned { "true" } else { "false" },
                         onclick: move |_| on_pin.call(entry_id),
-                        if entry.is_pinned { "Pinned" } else { "Pin" }
+                        svg {
+                            "aria-hidden": "true",
+                            class: "card-toggle-icon",
+                            width: "16",
+                            height: "16",
+                            view_box: "0 0 16 16",
+                            fill: "none",
+                            path {
+                                d: "M5 2.5H11L10 6.5L12 8.5V9.5H8.5V13.5L8 14L7.5 13.5V9.5H4V8.5L6 6.5L5 2.5Z",
+                                stroke: "currentColor",
+                                stroke_width: "1.3",
+                                stroke_linejoin: "round",
+                                class: "card-toggle-shape",
+                            }
+                        }
                     }
                     button {
-                        class: if entry.is_favorite { "btn-icon is-active" } else { "btn-icon" },
+                        class: if entry.is_favorite {
+                            "card-toggle-action favorite-toggle is-active"
+                        } else {
+                            "card-toggle-action favorite-toggle"
+                        },
                         title: if entry.is_favorite { "Remove favorite" } else { "Favorite" },
+                        "aria-label": if entry.is_favorite {
+                            "Remove from favorites"
+                        } else {
+                            "Add to favorites"
+                        },
+                        "aria-pressed": if entry.is_favorite { "true" } else { "false" },
                         onclick: move |_| on_favorite.call(entry_id),
-                        if entry.is_favorite { "Starred" } else { "Star" }
+                        svg {
+                            "aria-hidden": "true",
+                            class: "card-toggle-icon",
+                            width: "16",
+                            height: "16",
+                            view_box: "0 0 16 16",
+                            fill: "none",
+                            path {
+                                d: "M8 1.75L9.9 5.6L14.15 6.22L11.08 9.21L11.8 13.45L8 11.45L4.2 13.45L4.92 9.21L1.85 6.22L6.1 5.6L8 1.75Z",
+                                stroke: "currentColor",
+                                stroke_width: "1.3",
+                                stroke_linejoin: "round",
+                                class: "card-toggle-shape",
+                            }
+                        }
                     }
                 }
 

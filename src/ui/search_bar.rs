@@ -18,11 +18,10 @@ pub fn SearchBar(
         div { class: "topbar",
             div { class: "search-row",
                 div { class: "search-box",
-                    span { style: "color: var(--text-secondary);", "Search" }
                     input {
                         class: "search-input",
                         r#type: "text",
-                        placeholder: "Search clipboard history (FTS5)...",
+                        placeholder: "Search",
                         value: "{search_text}",
                         oninput: move |ev| on_search.call(ev.value()),
                     }

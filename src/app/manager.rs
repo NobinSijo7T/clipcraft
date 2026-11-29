@@ -12,8 +12,9 @@ use crate::models::{
 };
 use crate::storage::export::{export_to_file, import_from_file, ExportSummary, ImportSummary};
 use crate::storage::{Database, ImageStore};
-use crate::system::{autostart, notifications, shortcuts};
+use crate::system::{autostart, notifications, shortcuts, update};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use chrono::{SecondsFormat, Utc};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -43,6 +44,9 @@ pub struct AppService {
     monitor_status: Arc<Mutex<MonitorStatus>>,
     last_rule_match: Arc<Mutex<Option<String>>>,
     revision: Arc<AtomicU64>,
+    update_check_generation: Arc<AtomicU64>,
+    update_check_in_progress: Arc<AtomicBool>,
+    update_state_lock: Arc<Mutex<()>>,
     running: Arc<AtomicBool>,
     data_dir: PathBuf,
 }
@@ -72,6 +76,9 @@ impl AppService {
             monitor_status: Arc::new(Mutex::new(MonitorStatus::Active)),
             last_rule_match: Arc::new(Mutex::new(None)),
             revision: Arc::new(AtomicU64::new(1)),
+            update_check_generation: Arc::new(AtomicU64::new(0)),
+            update_check_in_progress: Arc::new(AtomicBool::new(false)),
+            update_state_lock: Arc::new(Mutex::new(())),
             running: Arc::new(AtomicBool::new(true)),
             data_dir,
         };
@@ -516,9 +523,7 @@ impl AppService {
         *self.last_hash.lock().unwrap() = Some(hash.clone());
         *self.suppress_next_hash.lock().unwrap() = Some(hash);
 
-        let is_popup = std::env::args().any(|a| a == "--popup");
-        if gtk::is_initialized() && !is_popup && !matches!(payload, ClipboardPayload::Files { .. })
-        {
+        if gtk::is_initialized() {
             Self::write_payload_gtk(payload);
         } else {
             self.adapter.write(&payload).map_err(|e| e.to_string())?;
@@ -542,8 +547,7 @@ impl AppService {
         *self.last_hash.lock().unwrap() = Some(hash.clone());
         *self.suppress_next_hash.lock().unwrap() = Some(hash);
 
-        let is_popup = std::env::args().any(|a| a == "--popup");
-        if gtk::is_initialized() && !is_popup {
+        if gtk::is_initialized() {
             Self::write_payload_gtk(payload);
             return Ok(());
         }
@@ -559,7 +563,24 @@ impl AppService {
                     cb.store();
                 }
                 ClipboardPayload::Files { uris, .. } => {
-                    cb.set_text(&uris);
+                    let uris: Vec<String> = uris
+                        .lines()
+                        .map(str::trim)
+                        .filter(|uri| !uri.is_empty() && !uri.starts_with('#'))
+                        .map(str::to_string)
+                        .collect();
+                    let targets = [gtk::TargetEntry::new(
+                        "text/uri-list",
+                        gtk::TargetFlags::OTHER_APP,
+                        0,
+                    )];
+                    if !cb.set_with_data(&targets, move |_, selection_data, _| {
+                        let uris: Vec<&str> = uris.iter().map(String::as_str).collect();
+                        selection_data.set_uris(&uris);
+                    }) {
+                        warn!("Failed to set file URIs on the GTK clipboard");
+                        return;
+                    }
                     cb.store();
                 }
                 ClipboardPayload::Image { bytes, .. } => {
@@ -1082,8 +1103,141 @@ impl AppService {
         self.db.get_settings().unwrap_or_default()
     }
 
+    pub fn check_for_updates_automatically(&self) -> Result<(), String> {
+        let settings = self.db.get_settings().map_err(|e| e.to_string())?;
+        if !update::automatic_check_is_due(
+            settings.automatic_update_checks_enabled,
+            settings.update_last_checked_at.as_deref(),
+            Utc::now(),
+        ) {
+            return Ok(());
+        }
+
+        let generation = self.update_check_generation.load(Ordering::Acquire);
+        self.perform_update_check(true, Some(generation))
+    }
+
+    pub fn check_for_updates_manually(&self) -> Result<(), String> {
+        self.perform_update_check(false, None)
+    }
+
+    fn perform_update_check(&self, automatic: bool, generation: Option<u64>) -> Result<(), String> {
+        if self
+            .update_check_in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return if automatic {
+                Ok(())
+            } else {
+                Err("An update check is already in progress".to_string())
+            };
+        }
+
+        let result = self.perform_update_check_inner(automatic, generation);
+        self.update_check_in_progress
+            .store(false, Ordering::Release);
+        result
+    }
+
+    fn perform_update_check_inner(
+        &self,
+        automatic: bool,
+        generation: Option<u64>,
+    ) -> Result<(), String> {
+        {
+            let _guard = self
+                .update_state_lock
+                .lock()
+                .map_err(|_| "Update state lock is unavailable".to_string())?;
+            if generation.is_some_and(|expected| {
+                self.update_check_generation.load(Ordering::Acquire) != expected
+            }) {
+                return Ok(());
+            }
+            let settings = self.db.get_settings().map_err(|e| e.to_string())?;
+            if automatic
+                && !update::automatic_check_is_due(
+                    settings.automatic_update_checks_enabled,
+                    settings.update_last_checked_at.as_deref(),
+                    Utc::now(),
+                )
+            {
+                return Ok(());
+            }
+            if automatic && !settings.automatic_update_checks_enabled {
+                return Ok(());
+            }
+            let attempted_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+            self.db
+                .save_update_attempt(&attempted_at)
+                .map_err(|e| e.to_string())?;
+        }
+        self.bump_revision();
+
+        let release = update::fetch_latest_release()?;
+        let installed_version = env!("CARGO_PKG_VERSION");
+        let newer = update::is_newer_version(installed_version, &release.version)?;
+        let should_notify = {
+            let _guard = self
+                .update_state_lock
+                .lock()
+                .map_err(|_| "Update state lock is unavailable".to_string())?;
+            if generation.is_some_and(|expected| {
+                self.update_check_generation.load(Ordering::Acquire) != expected
+            }) {
+                return Ok(());
+            }
+
+            let settings = self.db.get_settings().map_err(|e| e.to_string())?;
+            if automatic && !settings.automatic_update_checks_enabled {
+                return Ok(());
+            }
+            let should_notify = automatic
+                && newer
+                && settings.show_notifications
+                && settings.update_notified_version.as_deref() != Some(release.version.as_str());
+            let notified_version = if should_notify {
+                Some(release.version.as_str())
+            } else {
+                settings.update_notified_version.as_deref()
+            };
+            let checked_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+            self.db
+                .save_update_cache(
+                    &checked_at,
+                    &release.version,
+                    &release.title,
+                    &release.notes,
+                    &release.published_at,
+                    notified_version,
+                )
+                .map_err(|e| e.to_string())?;
+            should_notify
+        };
+        self.bump_revision();
+
+        if should_notify {
+            notifications::send_notification(
+                &format!("ClipCraft v{} is available", release.version),
+                &format!("Installed v{installed_version}. {}", release.title),
+            );
+        }
+        Ok(())
+    }
+
     pub fn save_settings(&self, settings: &UserSettings) -> Result<(), String> {
-        self.db.save_settings(settings).map_err(|e| e.to_string())?;
+        {
+            let _guard = self
+                .update_state_lock
+                .lock()
+                .map_err(|_| "Update state lock is unavailable".to_string())?;
+            let current = self.db.get_settings().map_err(|e| e.to_string())?;
+            if current.automatic_update_checks_enabled != settings.automatic_update_checks_enabled {
+                self.update_check_generation.fetch_add(1, Ordering::AcqRel);
+            }
+            self.db.save_settings(settings).map_err(|e| e.to_string())?;
+        }
         let _ = autostart::set_autostart(settings.launch_on_startup, settings.start_minimized);
         let _ = shortcuts::register_all_gnome_shortcuts(settings);
         let _ = self.db.cleanup_retention(

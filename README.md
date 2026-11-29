@@ -30,6 +30,8 @@
 
 **ClipCraft** is a native, local-first Linux clipboard workspace built with **Rust**, **Dioxus Desktop**, **SQLite + FTS5**, and dedicated **Wayland** (`wl-clipboard`) and **X11/XWayland** (`x11rb`) adapters. All clipboard history, images, workspaces, and rules remain strictly local under your user data directory.
 
+Optional update checks are disabled by default. When enabled, ClipCraft checks GitHub for stable release metadata only; it never uploads clipboard contents. See [installation](INSTALLATION.md) and [updating](UPDATING.md) for package and update details.
+
 ---
 
 ## Quick Launch Widget
@@ -149,6 +151,8 @@ clipcraft export --output ~/clipcraft-text-only.json --no-images
 ---
 
 ## Packaging & Installation
+
+Successful `main` builds also publish a rolling, unsigned prerelease for testing; stable version-tagged GitHub Releases provide standalone RPM and DEB packages. Signed DNF/APT repositories are published only after the maintainer configures the protected release environment and GitHub Pages; until then, use stable standalone packages. See [INSTALLATION.md](INSTALLATION.md) for installation instructions and repository status.
 
 <details>
 <summary><strong>Fedora Linux (.rpm dependencies & build)</strong></summary>

@@ -1062,6 +1062,9 @@ impl Database {
                 "start_minimized" => settings.start_minimized = v == "true",
                 "run_in_background" => settings.run_in_background = v == "true",
                 "show_notifications" => settings.show_notifications = v == "true",
+                "automatic_update_checks_enabled" => {
+                    settings.automatic_update_checks_enabled = v == "true"
+                }
                 "poll_interval_ms" => {
                     if let Ok(n) = v.parse() {
                         settings.poll_interval_ms = n;
@@ -1075,6 +1078,24 @@ impl Database {
                 "palette_shortcut" => settings.palette_shortcut = v,
                 "paste_guard_enabled" => settings.paste_guard_enabled = v == "true",
                 "onboarding_completed" => settings.onboarding_completed = v == "true",
+                "update_last_checked_at" => {
+                    settings.update_last_checked_at = (!v.is_empty()).then_some(v)
+                }
+                "update_latest_version" => {
+                    settings.update_latest_version = (!v.is_empty()).then_some(v)
+                }
+                "update_latest_title" => {
+                    settings.update_latest_title = (!v.is_empty()).then_some(v)
+                }
+                "update_latest_notes" => {
+                    settings.update_latest_notes = (!v.is_empty()).then_some(v)
+                }
+                "update_latest_published_at" => {
+                    settings.update_latest_published_at = (!v.is_empty()).then_some(v)
+                }
+                "update_notified_version" => {
+                    settings.update_notified_version = (!v.is_empty()).then_some(v)
+                }
                 _ => {}
             }
         }
@@ -1111,11 +1132,39 @@ impl Database {
             ("start_minimized", s.start_minimized.to_string()),
             ("run_in_background", s.run_in_background.to_string()),
             ("show_notifications", s.show_notifications.to_string()),
+            (
+                "automatic_update_checks_enabled",
+                s.automatic_update_checks_enabled.to_string(),
+            ),
             ("poll_interval_ms", s.poll_interval_ms.to_string()),
             ("active_workspace_id", s.active_workspace_id.to_string()),
             ("palette_shortcut", s.palette_shortcut.clone()),
             ("paste_guard_enabled", s.paste_guard_enabled.to_string()),
             ("onboarding_completed", s.onboarding_completed.to_string()),
+            (
+                "update_last_checked_at",
+                s.update_last_checked_at.clone().unwrap_or_default(),
+            ),
+            (
+                "update_latest_version",
+                s.update_latest_version.clone().unwrap_or_default(),
+            ),
+            (
+                "update_latest_title",
+                s.update_latest_title.clone().unwrap_or_default(),
+            ),
+            (
+                "update_latest_notes",
+                s.update_latest_notes.clone().unwrap_or_default(),
+            ),
+            (
+                "update_latest_published_at",
+                s.update_latest_published_at.clone().unwrap_or_default(),
+            ),
+            (
+                "update_notified_version",
+                s.update_notified_version.clone().unwrap_or_default(),
+            ),
         ];
 
         for (k, v) in pairs {
@@ -1124,6 +1173,48 @@ impl Database {
                 params![k, v, now],
             )?;
         }
+        Ok(())
+    }
+
+    pub fn save_update_cache(
+        &self,
+        last_checked_at: &str,
+        latest_version: &str,
+        latest_title: &str,
+        latest_notes: &str,
+        latest_published_at: &str,
+        notified_version: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let now = Utc::now().to_rfc3339();
+        let values = [
+            ("update_last_checked_at", last_checked_at),
+            ("update_latest_version", latest_version),
+            ("update_latest_title", latest_title),
+            ("update_latest_notes", latest_notes),
+            ("update_latest_published_at", latest_published_at),
+            ("update_notified_version", notified_version.unwrap_or("")),
+        ];
+
+        for (key, value) in values {
+            conn.execute(
+                "INSERT OR REPLACE INTO user_settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+                params![key, value, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn save_update_attempt(&self, last_checked_at: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO user_settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+            params![
+                "update_last_checked_at",
+                last_checked_at,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
         Ok(())
     }
 
@@ -2199,15 +2290,50 @@ mod tests {
         let (db, dir) = temp_db();
         let mut settings = db.get_settings().unwrap();
         assert!(!settings.onboarding_completed);
+        assert!(!settings.automatic_update_checks_enabled);
         assert_eq!(settings.theme, ThemeMode::Light);
 
         settings.onboarding_completed = true;
         settings.theme = ThemeMode::System;
+        settings.automatic_update_checks_enabled = true;
         db.save_settings(&settings).unwrap();
 
         let reloaded = db.get_settings().unwrap();
         assert!(reloaded.onboarding_completed);
+        assert!(reloaded.automatic_update_checks_enabled);
         assert_eq!(reloaded.theme, ThemeMode::System);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_update_cache_roundtrip_does_not_change_preference() {
+        let (db, dir) = temp_db();
+        let mut settings = db.get_settings().unwrap();
+        settings.automatic_update_checks_enabled = false;
+        db.save_settings(&settings).unwrap();
+
+        db.save_update_cache(
+            "2026-11-29T10:00:00+00:00",
+            "1.2.3",
+            "ClipCraft 1.2.3",
+            "Release notes",
+            "2026-11-28T10:00:00Z",
+            Some("1.2.3"),
+        )
+        .unwrap();
+
+        let reloaded = db.get_settings().unwrap();
+        assert!(!reloaded.automatic_update_checks_enabled);
+        assert_eq!(
+            reloaded.update_last_checked_at.as_deref(),
+            Some("2026-11-29T10:00:00+00:00")
+        );
+        assert_eq!(reloaded.update_latest_version.as_deref(), Some("1.2.3"));
+        assert_eq!(
+            reloaded.update_latest_notes.as_deref(),
+            Some("Release notes")
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

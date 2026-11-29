@@ -26,6 +26,7 @@ Requires:       libnotify
 Requires:       hicolor-icon-theme
 Requires:       xprop
 Requires:       curl
+Requires:       xdg-utils
 
 %description
 ClipCraft is a native Rust desktop clipboard manager for Fedora Linux
@@ -59,5 +60,5 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/clipcraft.desktop
 %{_datadir}/icons/hicolor/*/apps/clipcraft.png
 
 %changelog
-* Sat Nov 28 2026 ClipCraft Contributors <dev@clipcraft.local> - 0.1.0-1
+* Sat Nov 28 2026 ClipCraft Contributors - 0.1.0-1
 - Initial Fedora RPM release of ClipCraft
