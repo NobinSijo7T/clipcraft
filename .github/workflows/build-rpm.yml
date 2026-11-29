@@ -93,10 +93,10 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --all-features
+        run: cargo test --all-features --locked
 
       - name: Build release binary
         run: |
@@ -250,10 +250,10 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --all-features
+        run: cargo test --all-features --locked
 
       - name: Build release binary
         run: |
@@ -327,10 +327,8 @@ jobs:
   publish-release:
     name: Publish RPM & DEB to GitHub Release
     needs: [build-rpm, build-deb]
-    if: >-
-      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
-      (github.event_name == 'pull_request' && github.event.pull_request.merged == true) ||
-      github.event_name == 'workflow_dispatch'
+    # AUD-001: publish only on version tags — prevents accidental release from PRs/branches
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

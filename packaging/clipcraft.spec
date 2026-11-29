@@ -3,8 +3,8 @@ Version:        %{?pkg_version}%{!?pkg_version:0.1.0}
 Release:        %{?pkg_release}%{!?pkg_release:1}%{?dist}
 Summary:        Rust-based Linux clipboard manager
 
-License:        MIT
-URL:            https://github.com/clipcraft/clipcraft
+License:        LicenseRef-ClipCraft-SourceAvailable-1.0
+URL:            https://github.com/NobinSijo7T/clipcraft
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  gcc
@@ -24,6 +24,8 @@ Requires:       libxdo
 Requires:       wl-clipboard
 Requires:       libnotify
 Requires:       hicolor-icon-theme
+Requires:       xorg-x11-utils
+Requires:       curl
 
 %description
 ClipCraft is a native Rust desktop clipboard manager for Fedora Linux
@@ -35,7 +37,7 @@ screenshot management, pinning, favorites, and privacy controls.
 
 %build
 export PATH="${HOME}/.cargo/bin:${PATH}"
-unset CFLAGS CXXFLAGS LDFLAGS
+# AUD-009: removed: unset CFLAGS CXXFLAGS LDFLAGS — allow distro hardening flags
 cargo build --release --locked --offline
 
 %install
@@ -51,7 +53,7 @@ fi
 desktop-file-validate %{buildroot}%{_datadir}/applications/clipcraft.desktop
 
 %files
-%license README.md
+%license LICENSE
 %{_bindir}/clipcraft
 %{_datadir}/applications/clipcraft.desktop
 %{_datadir}/icons/hicolor/*/apps/clipcraft.png

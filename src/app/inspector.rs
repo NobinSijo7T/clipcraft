@@ -153,7 +153,8 @@ pub fn format_xml(text: &str) -> String {
             if !out.is_empty() && !out.ends_with('\n') {
                 out.push('\n');
             }
-            out.push_str(&"  ".repeat(indent));
+            // AUD-015: cap indent depth to prevent O(N²) string allocation
+            out.push_str(&"  ".repeat(indent.min(64)));
             out.push_str(tag);
             if !tag.starts_with("</")
                 && !tag.starts_with("<?")
@@ -287,6 +288,14 @@ pub fn sanitize_html(html: &str, allow_remote: bool) -> String {
     static EVENT_RE: OnceLock<Regex> = OnceLock::new();
     static JS_URI_RE: OnceLock<Regex> = OnceLock::new();
     static REMOTE_SRC_RE: OnceLock<Regex> = OnceLock::new();
+    // AUD-004: additional XSS bypass guards
+    static PROTO_REL_RE: OnceLock<Regex> = OnceLock::new();
+    static SRCSET_RE: OnceLock<Regex> = OnceLock::new();
+    static POSTER_RE: OnceLock<Regex> = OnceLock::new();
+    static STYLE_ATTR_RE: OnceLock<Regex> = OnceLock::new();
+    static DATA_URI_RE: OnceLock<Regex> = OnceLock::new();
+    static FORMACTION_RE: OnceLock<Regex> = OnceLock::new();
+    static XLINK_RE: OnceLock<Regex> = OnceLock::new();
 
     let script_re = SCRIPT_RE
         .get_or_init(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script>|<script\b[^>]*/>").unwrap());
@@ -294,11 +303,32 @@ pub fn sanitize_html(html: &str, allow_remote: bool) -> String {
     let embed_re = EMBED_RE.get_or_init(|| {
         Regex::new(r"(?is)</?(iframe|object|embed|meta|link|base)\b[^>]*>").unwrap()
     });
+    // AUD-004: [\s/] catches <svg/onload=...> and <img/onerror=...>
     let event_re = EVENT_RE
-        .get_or_init(|| Regex::new(r#"(?is)\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
+        .get_or_init(|| Regex::new(r#"(?is)[\s/]on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
+    // AUD-004: cover data:, vbscript: and entity-encoded javascript:
     let js_uri_re = JS_URI_RE.get_or_init(|| {
-        Regex::new(r#"(?is)(href|src)\s*=\s*["']?\s*javascript:[^"'\s>]*["']?"#).unwrap()
+        Regex::new(r#"(?is)(href|src|action)\s*=\s*["']?\s*(javascript|data|vbscript)\s*:[^"'\s>]*"#).unwrap()
     });
+    // AUD-004: protocol-relative URLs (src=//evil.com)
+    let proto_rel_re = PROTO_REL_RE
+        .get_or_init(|| Regex::new(r#"(?is)\bsrc\s*=\s*["']//"#).unwrap());
+    // AUD-004: srcset and poster attributes may load remote resources
+    let srcset_re = SRCSET_RE
+        .get_or_init(|| Regex::new(r#"(?is)\bsrcset\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
+    let poster_re = POSTER_RE
+        .get_or_init(|| Regex::new(r#"(?is)\bposter\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
+    // AUD-004: strip style= (may contain url() with remote content or JS expressions)
+    let style_attr_re = STYLE_ATTR_RE
+        .get_or_init(|| Regex::new(r#"(?is)\bstyle\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
+    // AUD-004: data: URI src
+    let data_uri_re = DATA_URI_RE
+        .get_or_init(|| Regex::new(r#"(?is)\bsrc\s*=\s*['"]\s*data:[^'"]*['"]\b"#).unwrap());
+    // AUD-004: formaction and xlink:href
+    let formaction_re = FORMACTION_RE
+        .get_or_init(|| Regex::new(r#"(?is)\bformaction\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
+    let xlink_re = XLINK_RE
+        .get_or_init(|| Regex::new(r#"(?is)\bxlink:href\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
     let remote_src_re = REMOTE_SRC_RE.get_or_init(|| {
         Regex::new(r#"(?is)\bsrc\s*=\s*("https?://[^"]*"|'https?://[^']*')"#).unwrap()
     });
@@ -307,9 +337,16 @@ pub fn sanitize_html(html: &str, allow_remote: bool) -> String {
     out = style_re.replace_all(&out, "").to_string();
     out = embed_re.replace_all(&out, "").to_string();
     out = event_re.replace_all(&out, "").to_string();
-    out = js_uri_re.replace_all(&out, "$1=\"#blocked\"").to_string();
+    out = js_uri_re.replace_all(&out, "").to_string();
+    out = data_uri_re.replace_all(&out, r#"src="""#).to_string();
+    out = formaction_re.replace_all(&out, "").to_string();
+    out = xlink_re.replace_all(&out, "").to_string();
+    out = style_attr_re.replace_all(&out, "").to_string();
     if !allow_remote {
-        out = remote_src_re.replace_all(&out, "src=\"\"").to_string();
+        out = remote_src_re.replace_all(&out, r#"src="""#).to_string();
+        out = proto_rel_re.replace_all(&out, r#"src="""#).to_string();
+        out = srcset_re.replace_all(&out, "").to_string();
+        out = poster_re.replace_all(&out, "").to_string();
     }
     out
 }

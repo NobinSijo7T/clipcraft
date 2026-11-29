@@ -444,6 +444,7 @@ dependencies = [
  "gtk",
  "hex",
  "image",
+ "nix",
  "regex",
  "rusqlite",
  "serde",

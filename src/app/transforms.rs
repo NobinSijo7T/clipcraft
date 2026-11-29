@@ -160,6 +160,12 @@ pub fn fetch_url_title(raw: &str) -> Result<String, String> {
             "262144",
             "--user-agent",
             "ClipCraft/0.1",
+            // AUD-007: restrict curl protocols to prevent SSRF via file://, gopher://, etc.
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
+            "--",
             parsed.as_str(),
         ])
         .stdin(Stdio::null())
@@ -172,18 +178,16 @@ pub fn fetch_url_title(raw: &str) -> Result<String, String> {
     }
 
     let html = String::from_utf8_lossy(&output.stdout);
-    let lower = html.to_lowercase();
-    if let Some(start) = lower.find("<title") {
-        if let Some(gt) = lower[start..].find('>') {
-            let content_start = start + gt + 1;
-            if let Some(end) = lower[content_start..].find("</title>") {
-                let title = html[content_start..content_start + end]
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if !title.is_empty() {
-                    return Ok(title);
-                }
+    // AUD-007: use regex directly on `html` to avoid byte-offset mismatch
+    // when lowercasing Unicode chars (e.g. İ → 2-byte) would shift indices.
+    static TITLE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let title_re = TITLE_RE
+        .get_or_init(|| regex::Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+    if let Some(caps) = title_re.captures(html.as_ref()) {
+        if let Some(m) = caps.get(1) {
+            let title = m.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
+            if !title.is_empty() {
+                return Ok(title);
             }
         }
     }

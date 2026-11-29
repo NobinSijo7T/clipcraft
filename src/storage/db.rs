@@ -661,7 +661,8 @@ impl Database {
         }
 
         if retention_days > 0 {
-            let cutoff = (Utc::now() - Duration::days(retention_days as i64)).to_rfc3339();
+            // AUD-023: clamp retention_days to avoid i64 overflow (100 years max)
+            let cutoff = (Utc::now() - Duration::days((retention_days as i64).min(36500))).to_rfc3339();
             deleted += conn.execute(
                 "DELETE FROM clipboard_entries WHERE id IN (
                     SELECT e.id FROM clipboard_entries e
@@ -687,7 +688,8 @@ impl Database {
             )?;
         }
 
-        let max_bytes = max_image_storage_mb * 1024 * 1024;
+        // AUD-023: saturating_mul to prevent u64 overflow
+        let max_bytes = max_image_storage_mb.saturating_mul(1024).saturating_mul(1024);
         if max_bytes > 0 {
             for _ in 0..50 {
                 let total_bytes: i64 = conn.query_row(
@@ -1069,6 +1071,7 @@ impl Database {
                 }
                 "palette_shortcut" => settings.palette_shortcut = v,
                 "paste_guard_enabled" => settings.paste_guard_enabled = v == "true",
+                "onboarding_completed" => settings.onboarding_completed = v == "true",
                 _ => {}
             }
         }
@@ -1109,6 +1112,7 @@ impl Database {
             ("active_workspace_id", s.active_workspace_id.to_string()),
             ("palette_shortcut", s.palette_shortcut.clone()),
             ("paste_guard_enabled", s.paste_guard_enabled.to_string()),
+            ("onboarding_completed", s.onboarding_completed.to_string()),
         ];
 
         for (k, v) in pairs {
@@ -2183,6 +2187,24 @@ mod tests {
             })
             .unwrap();
         assert_eq!(moved.len(), 2);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_onboarding_and_system_theme_settings_roundtrip() {
+        let (db, dir) = temp_db();
+        let mut settings = db.get_settings().unwrap();
+        assert!(!settings.onboarding_completed);
+        assert_eq!(settings.theme, ThemeMode::Light);
+
+        settings.onboarding_completed = true;
+        settings.theme = ThemeMode::System;
+        db.save_settings(&settings).unwrap();
+
+        let reloaded = db.get_settings().unwrap();
+        assert!(reloaded.onboarding_completed);
+        assert_eq!(reloaded.theme, ThemeMode::System);
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -5,6 +5,32 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+// AUD-005: Path traversal guard — verify path is inside expected directory
+fn assert_path_contained(path: &Path, dir: &Path) -> Result<(), ImageStoreError> {
+    let canonical_path = fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf());
+    let canonical_dir = fs::canonicalize(dir)
+        .unwrap_or_else(|_| dir.to_path_buf());
+    if !canonical_path.starts_with(&canonical_dir) {
+        return Err(ImageStoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("Path traversal blocked: {:?} not under {:?}", canonical_path, canonical_dir),
+        )));
+    }
+    // Reject symlinks that might escape the store directory
+    if path.exists() {
+        if let Ok(meta) = path.symlink_metadata() {
+            if meta.file_type().is_symlink() {
+                return Err(ImageStoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Symlink access blocked in image store",
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Error)]
 pub enum ImageStoreError {
     #[error("IO error: {0}")]
@@ -74,8 +100,16 @@ impl ImageStore {
             })
             .ok_or_else(|| ImageStoreError::UnsupportedFormat(mime_hint.to_string()))?;
 
+        // AUD-015: cap decode dimensions to prevent memory exhaustion
         let img = image::load_from_memory_with_format(raw_bytes, format)
             .or_else(|_| image::load_from_memory(raw_bytes))?;
+        if img.width() > 16384 || img.height() > 16384 {
+            return Err(ImageStoreError::Image(image::ImageError::Limits(
+                image::error::LimitError::from_kind(
+                    image::error::LimitErrorKind::DimensionError,
+                ),
+            )));
+        }
 
         let width = img.width();
         let height = img.height();
@@ -114,11 +148,21 @@ impl ImageStore {
     }
 
     pub fn delete_files(&self, original_path: &str, thumbnail_path: &str) {
-        let _ = fs::remove_file(original_path);
-        let _ = fs::remove_file(thumbnail_path);
+        // AUD-005: validate paths before deletion
+        let op = Path::new(original_path);
+        let tp = Path::new(thumbnail_path);
+        if assert_path_contained(op, &self.originals_dir).is_ok() {
+            let _ = fs::remove_file(op);
+        }
+        if assert_path_contained(tp, &self.thumbnails_dir).is_ok() {
+            let _ = fs::remove_file(tp);
+        }
     }
 
     pub fn read_original(&self, original_path: &str) -> Result<Vec<u8>, ImageStoreError> {
-        Ok(fs::read(original_path)?)
+        // AUD-005: guard against path traversal
+        let p = Path::new(original_path);
+        assert_path_contained(p, &self.originals_dir)?;
+        Ok(fs::read(p)?)
     }
 }

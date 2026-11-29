@@ -14,8 +14,10 @@ pub fn run_migrations(conn: &Connection) -> Result<(), MigrationError> {
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA cache_size = -512;
-        PRAGMA temp_store = FILE;
+        PRAGMA temp_store = MEMORY;
         PRAGMA mmap_size = 0;
+        PRAGMA secure_delete = ON;
+        PRAGMA busy_timeout = 5000;
 
         CREATE TABLE IF NOT EXISTS schema_version (
             version INTEGER PRIMARY KEY,

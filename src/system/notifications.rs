@@ -9,6 +9,8 @@ pub fn send_notification(summary: &str, body: &str) {
                 "--app-name=ClipCraft",
                 "--icon=clipcraft",
                 "--expire-time=2200",
+                // AUD-022: "--" prevents summary/body being parsed as option flags
+                "--",
                 &summary,
                 &body,
             ])

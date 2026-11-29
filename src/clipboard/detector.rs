@@ -27,17 +27,35 @@ pub fn is_sensitive_content(text: &str) -> bool {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
         vec![
-            Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----").unwrap(),
+            // PEM private keys incl. PGP (AUD-008)
+            Regex::new(r"-----BEGIN [A-Z0-9 ]*(PRIVATE KEY|ENCRYPTED)[- ]*-----").unwrap(),
+            // GitHub tokens
             Regex::new(r"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b").unwrap(),
             Regex::new(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b").unwrap(),
+            // AWS static and STS temporary keys (AUD-008)
             Regex::new(r"\bAKIA[0-9A-Z]{16}\b").unwrap(),
+            Regex::new(r"\bASIA[A-Z2-7]{16}\b").unwrap(),
+            // Stripe keys
             Regex::new(r"\b(sk|pk)_(live|test)_[A-Za-z0-9]{16,}\b").unwrap(),
+            // JWT
             Regex::new(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
                 .unwrap(),
+            // Generic key=value credentials with (?m) for multiline (AUD-008)
             Regex::new(
-                r"(?i)^\s*(password|passwd|secret|api_key|apikey|token)\s*[:=]\s*\S{6,}\s*$",
+                r"(?im)^\s*(password|passwd|secret|api_key|apikey|token|db_password|pgpassword|aws_secret_access_key)\s*[:=]\s*\S{6,}\s*$",
             )
             .unwrap(),
+            // Authorization Bearer tokens (AUD-008)
+            Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]{20,}=*\b").unwrap(),
+            // Credential URLs user:pass@host (AUD-008)
+            Regex::new(r"https?://[^:/?#\s]{1,100}:[^@\s]{6,}@[^\s]{4,}").unwrap(),
+            // AI service API keys (AUD-008)
+            Regex::new(r"\bsk-ant-[A-Za-z0-9\-]{20,}\b").unwrap(),
+            Regex::new(r"\bAIza[0-9A-Za-z\-_]{35}\b").unwrap(),
+            // Slack tokens (AUD-008)
+            Regex::new(r"\bxox[bpa]-[A-Za-z0-9\-]{16,}\b").unwrap(),
+            // GitLab personal access tokens (AUD-008)
+            Regex::new(r"\bglpat-[A-Za-z0-9\-_]{20,}\b").unwrap(),
         ]
     });
 
