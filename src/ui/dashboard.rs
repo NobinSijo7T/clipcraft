@@ -17,6 +17,7 @@ pub fn Dashboard(
     on_pin: EventHandler<i64>,
     on_favorite: EventHandler<i64>,
     on_preview: EventHandler<ClipboardEntry>,
+    on_find_versions: EventHandler<ClipboardEntry>,
     on_delete: EventHandler<i64>,
     on_load_more: EventHandler<()>,
     on_clear_history: EventHandler<()>,
@@ -103,6 +104,7 @@ pub fn Dashboard(
                             on_pin: move |id| on_pin.call(id),
                             on_favorite: move |id| on_favorite.call(id),
                             on_preview: move |e| on_preview.call(e),
+                            on_find_versions: move |e| on_find_versions.call(e),
                             on_delete: move |id| on_delete.call(id),
                         }
                     }
@@ -130,6 +132,7 @@ pub fn Dashboard(
                             on_pin: move |id| on_pin.call(id),
                             on_favorite: move |id| on_favorite.call(id),
                             on_preview: move |e| on_preview.call(e),
+                            on_find_versions: move |e| on_find_versions.call(e),
                             on_delete: move |id| on_delete.call(id),
                         }
                     }

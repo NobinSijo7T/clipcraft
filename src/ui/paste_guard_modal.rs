@@ -16,6 +16,8 @@ pub fn PasteGuardModal(
             onclick: move |_| on_cancel.call(()),
             div {
                 class: "modal-panel",
+                role: "dialog",
+                "aria-modal": "true",
                 style: "max-width: 560px;",
                 onclick: move |ev| ev.stop_propagation(),
                 div { class: "modal-header",

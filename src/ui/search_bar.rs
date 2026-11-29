@@ -18,9 +18,31 @@ pub fn SearchBar(
         div { class: "topbar",
             div { class: "search-row",
                 div { class: "search-box",
+                    svg {
+                        "aria-hidden": "true",
+                        width: "15",
+                        height: "15",
+                        view_box: "0 0 16 16",
+                        fill: "none",
+                        style: "color: var(--color-muted); flex-shrink: 0;",
+                        circle {
+                            cx: "7",
+                            cy: "7",
+                            r: "4.75",
+                            stroke: "currentColor",
+                            stroke_width: "1.5",
+                        }
+                        path {
+                            d: "M10.5 10.5L14 14",
+                            stroke: "currentColor",
+                            stroke_width: "1.5",
+                            stroke_linecap: "round",
+                        }
+                    }
                     input {
                         class: "search-input",
                         r#type: "text",
+                        "aria-label": "Search clipboard history",
                         placeholder: "Search",
                         value: "{search_text}",
                         oninput: move |ev| on_search.call(ev.value()),
@@ -28,6 +50,7 @@ pub fn SearchBar(
                     if !search_text.is_empty() {
                         button {
                             class: "btn-icon",
+                            "aria-label": "Clear search",
                             onclick: move |_| on_search.call(String::new()),
                             "Clear"
                         }
@@ -36,11 +59,13 @@ pub fn SearchBar(
                 div { class: "view-switcher",
                     button {
                         class: if view_mode == ViewMode::Grid { "view-btn active" } else { "view-btn" },
+                        "aria-pressed": if view_mode == ViewMode::Grid { "true" } else { "false" },
                         onclick: move |_| on_view_change.call(ViewMode::Grid),
                         "Grid"
                     }
                     button {
                         class: if view_mode == ViewMode::List { "view-btn active" } else { "view-btn" },
+                        "aria-pressed": if view_mode == ViewMode::List { "true" } else { "false" },
                         onclick: move |_| on_view_change.call(ViewMode::List),
                         "List"
                     }

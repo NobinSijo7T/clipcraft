@@ -19,12 +19,25 @@
 <p align="center">
   <a href="#quick-launch-widget">Quick Launch</a> |
   <a href="#features">Features</a> |
-  <a href="#onboarding-flow">Onboarding</a> |
+  <a href="#tech-stack">Tech Stack</a> |
   <a href="#keyboard-shortcuts-widget">Shortcuts</a> |
   <a href="#cli-cheat-sheet-widget">CLI</a> |
   <a href="#packaging--installation">Install (RPM / DEB)</a> |
+  <a href="#contributing">Contributing</a> |
   <a href="#architecture">Architecture</a>
 </p>
+
+---
+
+## Download
+
+<p align="center">
+  <a href="https://github.com/NobinSijo7T/clipcraft/releases">
+    <img src="https://img.shields.io/badge/Download-GitHub%20Releases-0081c0?style=for-the-badge&logo=github&logoColor=white" alt="Download ClipCraft from GitHub Releases" />
+  </a>
+</p>
+
+<p align="center">Stable Linux packages are published on the <a href="https://github.com/NobinSijo7T/clipcraft/releases">GitHub Releases</a> page.</p>
 
 ---
 
@@ -79,29 +92,36 @@ cargo build --release
 
 | Area | Capabilities |
 | --- | --- |
-| **Quick Paste & Auto-Paste** | Compact `560x440` popup (`clipcraft --popup`) with live search, larger `108x70` image previews, per-entry pin buttons, and click/Enter `Ctrl+V` injection (`wtype`, `ydotool`, `xdotool`, `libxdo`). |
-| **Workspaces & Paste Kits** | Separate clipboard contexts with workspace switching, renaming, archiving, custom retention policies, and multi-step **Paste Kits** with step/pause/reset controls. |
-| **Developer Inspector & Diff** | Line-by-line revision diffs (`Version Diffs`), JSON/XML/SQL/Markdown/HTML (sanitized)/CSV/HEX inspection, Base64/URL/JWT helpers, file metadata inspection, and `Ctrl+K` Command Palette. |
-| **Privacy & Paste Guard** | Private Mode switch, **Terminal Paste Guard** for multiline or risky shell scripts, sensitive token detection (keys, JWTs, API tokens), and active-app exclusions (`keepassxc`, `1password`, `bitwarden`, etc.). |
-| **Images & Screenshots** | Automatic PNG/JPEG/WebP/BMP/GIF capture, SHA-256 deduplication, cached thumbnails, storage limits, and built-in pixelate/blur/solid-box redaction with Undo/Redo. |
-| **Live Appearance** | Instant **Light (Ivory Daylight)**, **Dark**, and **System (Auto)** theme resolution plus floating capsule sidebar and `DESIGN.md` typography (`PPMondwest`, `Jacquard 12`, `Albert Sans`). |
+| **Clipboard Library** | Keep searchable local history for text, links, images, and files. Preview, copy, pin, favorite, and organize clips with folders and tags. |
+| **Quick Paste** | Open the compact `clipcraft --popup` window, search recent clips, and paste using the keyboard or on-screen actions. |
+| **Workspaces & Snippets** | Separate clipboard contexts with switching, archiving, and retention options. Manage single-text snippets (with shortcuts and tags) and step-by-step paste sequences with a guided **Copy & Next** workflow in one unified **Snippets** view. |
+| **Version History** | Find previous versions of copied text, inspect line-by-line changes side by side or inline, and restore older revisions when needed. |
+| **Statistics & Insights** | Explore interactive charts for daily clipboard activity (`7d` / `14d` / `30d` / `all history`), content-type breakdown, local hourly and weekday patterns, top source apps, and on-disk storage usage. |
+| **Developer Tools** | Inspect JSON, XML, SQL, Markdown, HTML, CSV, and HEX; use Base64, URL, and JWT helpers; automate workflows with rules; and trigger actions through the Command Palette (`Ctrl+K`) or CLI. |
+| **Privacy & Safety** | Keep data local. Private Mode and app exclusions pause or limit capture; sensitive-content detection and Terminal Paste Guard help prevent accidental exposure. |
+| **Image Handling** | Preview supported image formats, deduplicate image storage, set storage limits, and redact screenshots with pixelation, blur, or solid boxes. |
+| **Appearance & Shortcuts** | Choose light, dark, or system theme, adjust layout density and card size, and customize keyboard shortcuts and startup behavior. |
+| **Backup & Updates** | Export or import data, create local database backups, and optionally check for stable releases without uploading clipboard contents. |
+| **Linux Desktop Support** | Integrate with Wayland and X11/XWayland clipboard environments, with package options for Fedora/RPM and Debian/Ubuntu DEB systems. |
 
 ---
 
-## Onboarding Flow
+## Tech Stack
 
-ClipCraft ships an 8-screen guided onboarding experience set over [`assets/onboarding/background.png`](assets/onboarding/background.png) with `PPMondwest-Regular.otf` and `Jacquard12-Regular.ttf` headings:
+<p align="center">
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2021%20Edition-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" /></a>
+  <a href="https://dioxuslabs.com/"><img src="https://raw.githubusercontent.com/DioxusLabs/brand/main/logos/dioxus_color.svg" height="28" alt="Dioxus Desktop" /></a>
+  <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/SQLite-FTS5-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite with FTS5" /></a>
+  <a href="https://gtk.org/"><img src="https://img.shields.io/badge/GTK%20%2F%20GDK-Desktop%20integration-4A86CF?style=for-the-badge&logo=gtk&logoColor=white" alt="GTK and GDK" /></a>
+  <a href="https://tokio.rs/"><img src="https://img.shields.io/badge/Tokio-Async%20runtime-000000?style=for-the-badge" alt="Tokio async runtime" /></a>
+</p>
 
-1. **Welcome** — Pastoral intro stage and quick feature summary.
-2. **Feature Introduction** — Overview of Quick Paste, Workspaces, Inspector/Diff, and Privacy.
-3. **Clipboard Access & Permissions** — Live diagnostics for session type (`Wayland` / `X11`), `wl-paste`, `wl-copy`, `xclip`, `xprop`, `wtype`, `ydotool`, `xdotool`, `gsettings`, plus an interactive **Test Clipboard Access** probe.
-4. **Privacy Settings** — Private Mode default, Terminal Paste Guard, Sensitive Content policy, and Duplicate handling.
-5. **Excluded Apps** — One-click secret-manager presets and custom window class rules.
-6. **History Retention** — Retention days (`7`, `30`, `90`, `Forever`), max entry count, max image storage, and Login autostart.
-7. **Keyboard Shortcuts** — Interactive keycap rebinding directly during setup.
-8. **Theme Selection** — Live **Light / Dark / System** and accent switching before entering the workspace.
+<p align="center">
+  <a href="https://wayland.freedesktop.org/"><img src="https://img.shields.io/badge/Wayland-Clipboard%20backend-FFBC00?style=flat-square&logo=wayland&logoColor=black" alt="Wayland" /></a>
+  <a href="https://www.x.org/"><img src="https://img.shields.io/badge/X11%20%2F%20XWayland-Clipboard%20backend-1F1F29?style=flat-square&logo=xorg&logoColor=white" alt="X11 and XWayland" /></a>
+</p>
 
-You can launch onboarding standalone anytime with `clipcraft --onboarding` or from **Settings → Replay Onboarding**.
+ClipCraft uses **Dioxus Desktop** for its interface, **GTK/GDK** for Linux desktop integration, **SQLite + FTS5** for local storage and search, and **Tokio** for asynchronous tasks. Clipboard backends support Wayland and X11/XWayland.
 
 ---
 
@@ -191,21 +211,6 @@ sudo apt-get install ./dist/clipcraft_0.1.0_amd64.deb
 
 ---
 
-## Typography & Assets (`assets/fonts/`)
-
-| Asset | Role | Preview / Link |
-| --- | --- | --- |
-| **App Icon / Logo** | Brand mark across sidebar, `.desktop`, RPM/DEB, and wordmark | [`packaging/icons/clipcraft-128.png`](packaging/icons/clipcraft-128.png) |
-| **Hero Banner** | Repository hero artwork | [`assets/banner.png`](assets/banner.png) |
-| **Onboarding Backdrop** | Full-bleed pastoral pixel landscape | [`assets/onboarding/background.png`](assets/onboarding/background.png) |
-| **Display Serif** | App wordmark, editorial titles, onboarding headlines | [`assets/fonts/PPMondwest-Regular.otf`](assets/fonts/PPMondwest-Regular.otf) |
-| **Pixel Display** | Pastoral pixel display accents and step numerals | [`assets/fonts/Jacquard12-Regular.ttf`](assets/fonts/Jacquard12-Regular.ttf) |
-| **UI Sans** | Controls, navigation, body text, and metadata | [`assets/fonts/AlbertSans-VariableFont_wght.ttf`](assets/fonts/AlbertSans-VariableFont_wght.ttf) / [`assets/fonts/Inter-VariableFont_opsz,wght.ttf`](assets/fonts/Inter-VariableFont_opsz,wght.ttf) |
-
-> *Note: GitHub strips raw `<style>`/`@font-face` blocks inside Markdown HTML for security, so [`assets/banner.png`](assets/banner.png) renders `PPMondwest` reliably everywhere while [`assets/readme-wordmark.svg`](assets/readme-wordmark.svg) embeds `PPMondwest-Regular.otf`, `Jacquard12-Regular.ttf`, and the ClipCraft logo for SVG-capable viewers.*
-
----
-
 ## Architecture
 
 - `src/ui/` — Dioxus Desktop UI ([`onboarding.rs`](src/ui/onboarding.rs), `sidebar.rs`, `popup.rs`, `cards.rs`, `preview_modal.rs`, `settings.rs`, `shortcuts_ui.rs`, `command_palette.rs`, `versions.rs`, `paste_kits.rs`, `rules.rs`, `timeline.rs`, `stats.rs`)
@@ -217,5 +222,30 @@ sudo apt-get install ./dist/clipcraft_0.1.0_amd64.deb
 ## Clipboard & Desktop Support
 
 - **Database & Network Security**: ClipCraft stores 100% of clipboard data locally in SQLite under your XDG user directory without remote sync or plaintext network listeners (full-disk LUKS encryption is recommended if storing sensitive work snippets). See [`SECURITY.md`](SECURITY.md) for responsible vulnerability reporting.
-- **Contributing**: All external contributions must target the **`test`** branch and follow [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CLA.md`](CLA.md). Pull requests targeting `main` from external contributors are not accepted.
 - **License**: Governed by the **ClipCraft Project-Only Source-Available License, Version 1.0** — see [`LICENSE`](LICENSE) *(source-available, project-restricted; not an OSI-approved open-source licence)*. Third-party crates and fonts in `assets/fonts/` remain under their respective upstream licences.
+
+---
+
+## Download ClipCraft
+
+<p align="center">
+  <a href="https://github.com/NobinSijo7T/clipcraft/releases">
+    <img src="https://img.shields.io/badge/Download-Latest%20Release-0081c0?style=for-the-badge&logo=github&logoColor=white" alt="Download the latest ClipCraft release" />
+  </a>
+</p>
+
+<p align="center">Choose the release package for your Linux distribution from GitHub Releases.</p>
+
+---
+
+## Contributing
+
+<p align="center">Contributions to ClipCraft are welcome. Please review the contributor guide and project requirements before submitting a pull request.</p>
+
+<p align="center">
+  <a href="CONTRIBUTING.md">Contributing Guide</a> ·
+  <a href="CLA.md">Contributor License Agreement</a> ·
+  <a href="SECURITY.md">Security Policy</a>
+</p>
+
+<p align="center">External pull requests must follow the <code>test</code>-branch workflow; pull requests from external contributors targeting <code>main</code> are not accepted.</p>

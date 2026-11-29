@@ -226,9 +226,9 @@ fn render_features_step() -> Element {
             }
             div { class: "onboarding-feature-tile",
                 div { class: "onboarding-tile-icon", OnboardingIcon { kind: ObIcon::Layers } }
-                h3 { class: "onboarding-tile-title", "Workspaces & Paste Kits" }
+                h3 { class: "onboarding-tile-title", "Workspaces & Snippets" }
                 p { class: "onboarding-tile-copy",
-                    "Separate work contexts, pin priority items, and replay ordered multi-step snippets."
+                    "Separate work contexts, pin priority items, and save single templates or step-by-step paste sequences."
                 }
             }
             div { class: "onboarding-feature-tile",

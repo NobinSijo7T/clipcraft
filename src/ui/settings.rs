@@ -96,18 +96,17 @@ pub fn SettingsView(
             div { class: "editorial-header",
                 div {
                     h1 { class: "editorial-title", "Settings & Privacy" }
-                    p { class: "editorial-subtitle", "Configure privacy, shortcuts, appearance, retention, and local backups." }
+                    p { class: "editorial-subtitle", "Manage updates, privacy, appearance, clipboard history, and local backups." }
                 }
             }
 
             div { class: "settings-grid",
                 div { class: "settings-card",
                     div { class: "settings-card-heading",
-                        h3 { "General" }
-                        p { class: "settings-card-description", "Choose how ClipCraft checks for stable releases." }
+                        h3 { "Updates" }
+                        p { class: "settings-card-description", "Manage automatic checks and review stable releases." }
                     }
 
-                    div { class: "settings-subheading", "Updates" }
                     div { class: "setting-row",
                         div {
                             div { "Automatically check for updates" }
@@ -323,13 +322,19 @@ pub fn SettingsView(
                             div { class: "setting-desc", "Pause all clipboard recording immediately." }
                         }
                         button {
-                            class: if settings.private_mode { "btn btn-primary" } else { "btn" },
+                            class: "toggle-row-switch",
+                            role: "switch",
+                            "aria-label": "Private Mode",
+                            "aria-checked": if settings.private_mode { "true" } else { "false" },
                             onclick: move |_| {
                                 let mut next = s_private.clone();
                                 next.private_mode = !next.private_mode;
                                 on_save.call(next);
                             },
-                            if settings.private_mode { "Enabled" } else { "Disabled" }
+                            span {
+                                class: if settings.private_mode { "switch-track is-on" } else { "switch-track" },
+                                span { class: "switch-thumb" }
+                            }
                         }
                     }
 
@@ -339,13 +344,19 @@ pub fn SettingsView(
                             div { class: "setting-desc", "Warn before copying multiline or risky shell commands." }
                         }
                         button {
-                            class: if settings.paste_guard_enabled { "btn btn-primary" } else { "btn" },
+                            class: "toggle-row-switch",
+                            role: "switch",
+                            "aria-label": "Terminal Paste Guard",
+                            "aria-checked": if settings.paste_guard_enabled { "true" } else { "false" },
                             onclick: move |_| {
                                 let mut next = s_paste_guard.clone();
                                 next.paste_guard_enabled = !next.paste_guard_enabled;
                                 on_save.call(next);
                             },
-                            if settings.paste_guard_enabled { "Enabled" } else { "Disabled" }
+                            span {
+                                class: if settings.paste_guard_enabled { "switch-track is-on" } else { "switch-track" },
+                                span { class: "switch-thumb" }
+                            }
                         }
                     }
 
@@ -565,52 +576,76 @@ pub fn SettingsView(
                     div { class: "setting-row",
                         div { "Launch on Startup" }
                         button {
-                            class: if settings.launch_on_startup { "btn btn-primary" } else { "btn" },
+                            class: "toggle-row-switch",
+                            role: "switch",
+                            "aria-label": "Launch on Startup",
+                            "aria-checked": if settings.launch_on_startup { "true" } else { "false" },
                             onclick: move |_| {
                                 let mut next = s_autostart.clone();
                                 next.launch_on_startup = !next.launch_on_startup;
                                 on_save.call(next);
                             },
-                            if settings.launch_on_startup { "Enabled" } else { "Disabled" }
+                            span {
+                                class: if settings.launch_on_startup { "switch-track is-on" } else { "switch-track" },
+                                span { class: "switch-thumb" }
+                            }
                         }
                     }
 
                     div { class: "setting-row",
                         div { "Start Minimized" }
                         button {
-                            class: if settings.start_minimized { "btn btn-primary" } else { "btn" },
+                            class: "toggle-row-switch",
+                            role: "switch",
+                            "aria-label": "Start Minimized",
+                            "aria-checked": if settings.start_minimized { "true" } else { "false" },
                             onclick: move |_| {
                                 let mut next = s_min.clone();
                                 next.start_minimized = !next.start_minimized;
                                 on_save.call(next);
                             },
-                            if settings.start_minimized { "On" } else { "Off" }
+                            span {
+                                class: if settings.start_minimized { "switch-track is-on" } else { "switch-track" },
+                                span { class: "switch-thumb" }
+                            }
                         }
                     }
 
                     div { class: "setting-row",
                         div { "Run in Background" }
                         button {
-                            class: if settings.run_in_background { "btn btn-primary" } else { "btn" },
+                            class: "toggle-row-switch",
+                            role: "switch",
+                            "aria-label": "Run in Background",
+                            "aria-checked": if settings.run_in_background { "true" } else { "false" },
                             onclick: move |_| {
                                 let mut next = s_bg.clone();
                                 next.run_in_background = !next.run_in_background;
                                 on_save.call(next);
                             },
-                            if settings.run_in_background { "On" } else { "Off" }
+                            span {
+                                class: if settings.run_in_background { "switch-track is-on" } else { "switch-track" },
+                                span { class: "switch-thumb" }
+                            }
                         }
                     }
 
                     div { class: "setting-row",
                         div { "Notifications" }
                         button {
-                            class: if settings.show_notifications { "btn btn-primary" } else { "btn" },
+                            class: "toggle-row-switch",
+                            role: "switch",
+                            "aria-label": "Notifications",
+                            "aria-checked": if settings.show_notifications { "true" } else { "false" },
                             onclick: move |_| {
                                 let mut next = s_notif.clone();
                                 next.show_notifications = !next.show_notifications;
                                 on_save.call(next);
                             },
-                            if settings.show_notifications { "On" } else { "Off" }
+                            span {
+                                class: if settings.show_notifications { "switch-track is-on" } else { "switch-track" },
+                                span { class: "switch-thumb" }
+                            }
                         }
                     }
 
@@ -784,6 +819,8 @@ pub fn SettingsView(
                     onclick: move |_| confirm_action.set(None),
                     div {
                         class: "modal-panel",
+                        role: "dialog",
+                        "aria-modal": "true",
                         style: "max-width: 420px;",
                         onclick: move |ev| ev.stop_propagation(),
                         div { class: "modal-header",

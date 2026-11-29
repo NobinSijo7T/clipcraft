@@ -1,16 +1,18 @@
 use crate::models::{
-    AccentColor, AppExclusion, AutomationRule, CardSize, ClipboardEntry, ContentType, DateFilter,
-    DuplicateHandling, Folder, HistoryStats, ImageMetadata, LayoutDensity, PasteKit, PasteKitItem,
-    RuleActionKind, RuleConditionKind, SearchQuery, SensitiveHandling, Snippet, SortOrder, Tag,
-    ThemeMode, UserSettings, VersionGroup, ViewMode, Workspace, WorkspaceDeleteAction,
+    AccentColor, AppExclusion, AutomationRule, CardSize, ClipboardEntry, ContentType,
+    ContentTypeSlice, DailyActivityPoint, DateFilter, DuplicateHandling, Folder, HistoryStats,
+    ImageMetadata, LayoutDensity, PasteKit, PasteKitItem, RuleActionKind, RuleConditionKind,
+    SearchQuery, SensitiveHandling, Snippet, SortOrder, SourceAppStat, StatisticsDashboardData,
+    StatsRange, StorageBreakdown, Tag, ThemeMode, UserSettings, VersionGroup, VersionGroupSummary,
+    ViewMode, Workspace, WorkspaceDeleteAction,
 };
 use crate::storage::image_store::{ImageStore, ImageStoreError};
 use crate::storage::migrations::{run_migrations, MigrationError};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
@@ -31,6 +33,7 @@ pub enum StorageError {
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    db_path: PathBuf,
     image_store: ImageStore,
 }
 
@@ -43,6 +46,7 @@ impl Database {
         run_migrations(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            db_path: db_path.to_path_buf(),
             image_store,
         })
     }
@@ -488,6 +492,15 @@ impl Database {
                 params![id],
             )?;
         }
+        Ok(())
+    }
+
+    pub fn set_sensitive(&self, id: i64, sensitive: bool) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE clipboard_entries SET is_sensitive = ?1 WHERE id = ?2",
+            params![if sensitive { 1 } else { 0 }, id],
+        )?;
         Ok(())
     }
 
@@ -1078,6 +1091,9 @@ impl Database {
                 "palette_shortcut" => settings.palette_shortcut = v,
                 "paste_guard_enabled" => settings.paste_guard_enabled = v == "true",
                 "onboarding_completed" => settings.onboarding_completed = v == "true",
+                "version_how_it_works_dismissed" => {
+                    settings.version_how_it_works_dismissed = v == "true"
+                }
                 "update_last_checked_at" => {
                     settings.update_last_checked_at = (!v.is_empty()).then_some(v)
                 }
@@ -1156,6 +1172,10 @@ impl Database {
             ("palette_shortcut", s.palette_shortcut.clone()),
             ("paste_guard_enabled", s.paste_guard_enabled.to_string()),
             ("onboarding_completed", s.onboarding_completed.to_string()),
+            (
+                "version_how_it_works_dismissed",
+                s.version_how_it_works_dismissed.to_string(),
+            ),
             (
                 "update_last_checked_at",
                 s.update_last_checked_at.clone().unwrap_or_default(),
@@ -1617,6 +1637,28 @@ impl Database {
         Ok(conn.last_insert_rowid())
     }
 
+    pub fn update_paste_kit(
+        &self,
+        kit_id: i64,
+        name: &str,
+        description: &str,
+        tags: &[String],
+    ) -> Result<(), StorageError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(StorageError::Custom("Sequence name cannot be empty".into()));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE paste_kits
+             SET name = ?1, description = ?2, tags_csv = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![trimmed, description.trim(), tags.join(", "), now, kit_id],
+        )?;
+        Ok(())
+    }
+
     pub fn duplicate_paste_kit(&self, kit_id: i64) -> Result<i64, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let (name, desc, ws_id, tags_csv): (String, String, i64, String) = conn.query_row(
@@ -1743,33 +1785,106 @@ impl Database {
 
     // --- Version Groups & History ---
 
-    pub fn list_version_groups(
+    /// Lists version groups with version counts, latest timestamp, and latest preview,
+    /// sorted by most recently updated.
+    pub fn list_version_group_summaries(
         &self,
         workspace_id: Option<i64>,
-    ) -> Result<Vec<VersionGroup>, StorageError> {
+    ) -> Result<Vec<VersionGroupSummary>, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let (sql, bind): (&str, Vec<rusqlite::types::Value>) = match workspace_id {
             Some(ws) => (
-                "SELECT id, title, workspace_id, created_at FROM version_groups WHERE workspace_id = ?1 ORDER BY id DESC",
+                "SELECT vg.id, vg.title, vg.workspace_id, vg.created_at,
+                        COUNT(e.id) AS ver_count,
+                        MAX(e.updated_at) AS latest_ts,
+                        (SELECT e2.preview_text FROM clipboard_entries e2
+                         WHERE e2.version_group_id = vg.id
+                         ORDER BY e2.updated_at DESC, e2.id DESC LIMIT 1) AS latest_preview,
+                        (SELECT e3.id FROM clipboard_entries e3
+                         WHERE e3.version_group_id = vg.id
+                         ORDER BY e3.updated_at DESC, e3.id DESC LIMIT 1) AS latest_entry_id
+                 FROM version_groups vg
+                 LEFT JOIN clipboard_entries e ON e.version_group_id = vg.id
+                 WHERE vg.workspace_id = ?1
+                 GROUP BY vg.id
+                 ORDER BY COALESCE(MAX(e.updated_at), vg.created_at) DESC, vg.id DESC",
                 vec![rusqlite::types::Value::Integer(ws)],
             ),
             None => (
-                "SELECT id, title, workspace_id, created_at FROM version_groups ORDER BY id DESC",
+                "SELECT vg.id, vg.title, vg.workspace_id, vg.created_at,
+                        COUNT(e.id) AS ver_count,
+                        MAX(e.updated_at) AS latest_ts,
+                        (SELECT e2.preview_text FROM clipboard_entries e2
+                         WHERE e2.version_group_id = vg.id
+                         ORDER BY e2.updated_at DESC, e2.id DESC LIMIT 1) AS latest_preview,
+                        (SELECT e3.id FROM clipboard_entries e3
+                         WHERE e3.version_group_id = vg.id
+                         ORDER BY e3.updated_at DESC, e3.id DESC LIMIT 1) AS latest_entry_id
+                 FROM version_groups vg
+                 LEFT JOIN clipboard_entries e ON e.version_group_id = vg.id
+                 GROUP BY vg.id
+                 ORDER BY COALESCE(MAX(e.updated_at), vg.created_at) DESC, vg.id DESC",
                 Vec::new(),
             ),
         };
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(bind), |r| {
             let created_s: String = r.get(3)?;
-            Ok(VersionGroup {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                workspace_id: r.get(2)?,
-                created_at: Self::parse_dt(&created_s),
+            let ver_count: i64 = r.get(4)?;
+            let latest_ts_s: Option<String> = r.get(5)?;
+            let latest_preview: Option<String> = r.get(6)?;
+            let latest_entry_id: Option<i64> = r.get(7)?;
+            Ok(VersionGroupSummary {
+                group: VersionGroup {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    workspace_id: r.get(2)?,
+                    created_at: Self::parse_dt(&created_s),
+                },
+                version_count: ver_count.max(0) as usize,
+                latest_updated_at: latest_ts_s.map(|s| Self::parse_dt(&s)),
+                latest_preview: latest_preview.unwrap_or_default(),
+                latest_entry_id,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
+    }
+
+    pub fn rename_version_group(&self, group_id: i64, new_title: &str) -> Result<(), StorageError> {
+        let trimmed = new_title.trim();
+        if trimmed.is_empty() {
+            return Err(StorageError::Custom(
+                "Group name cannot be empty".to_string(),
+            ));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let updated = conn.execute(
+            "UPDATE version_groups SET title = ?1 WHERE id = ?2",
+            params![trimmed, group_id],
+        )?;
+        if updated == 0 {
+            return Err(StorageError::Custom("Version group not found".to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn add_entries_to_version_group(
+        &self,
+        group_id: i64,
+        entry_ids: &[i64],
+    ) -> Result<(), StorageError> {
+        if entry_ids.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        for &eid in entry_ids {
+            conn.execute(
+                "UPDATE clipboard_entries SET version_group_id = ?1 WHERE id = ?2",
+                params![group_id, eid],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn group_entries_into_version(
@@ -1797,9 +1912,14 @@ impl Database {
         let group_id = match existing_gid {
             Some(gid) => gid,
             None => {
+                let clean_title = if title.trim().is_empty() {
+                    "Version History"
+                } else {
+                    title.trim()
+                };
                 conn.execute(
                     "INSERT INTO version_groups (title, workspace_id, created_at) VALUES (?1, ?2, ?3)",
-                    params![title.trim(), workspace_id, Utc::now().to_rfc3339()],
+                    params![clean_title, workspace_id, Utc::now().to_rfc3339()],
                 )?;
                 conn.last_insert_rowid()
             }
@@ -1816,10 +1936,32 @@ impl Database {
 
     pub fn ungroup_entry(&self, entry_id: i64) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let prev_gid: Option<i64> = conn
+            .query_row(
+                "SELECT version_group_id FROM clipboard_entries WHERE id = ?1",
+                params![entry_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+
         conn.execute(
             "UPDATE clipboard_entries SET version_group_id = NULL WHERE id = ?1",
             params![entry_id],
         )?;
+
+        if let Some(gid) = prev_gid {
+            let remaining: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM clipboard_entries WHERE version_group_id = ?1",
+                    params![gid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if remaining == 0 {
+                conn.execute("DELETE FROM version_groups WHERE id = ?1", params![gid])?;
+            }
+        }
         Ok(())
     }
 
@@ -1848,7 +1990,7 @@ impl Database {
         Ok(())
     }
 
-    /// Bounded on-demand search of recent text entries in the same workspace for similarity grouping.
+    /// Bounded on-demand search of recent non-sensitive text entries in the same workspace.
     pub fn find_recent_text_candidates(
         &self,
         exclude_id: i64,
@@ -1863,13 +2005,46 @@ impl Database {
                     NULL AS img_id, NULL AS img_hash, NULL AS img_original_path, NULL AS img_thumbnail_path,
                     NULL AS img_mime_type, NULL AS img_width, NULL AS img_height, NULL AS img_byte_size, NULL AS img_created_at
              FROM clipboard_entries e
-             WHERE e.id != ?1 AND e.workspace_id = ?2 AND e.content_type IN ('text', 'url') AND length(e.text_content) <= 16384
+             WHERE e.id != ?1
+               AND e.workspace_id = ?2
+               AND e.content_type = 'text'
+               AND e.is_sensitive = 0
+               AND e.text_content IS NOT NULL
+               AND length(trim(e.text_content)) > 0
+               AND length(e.text_content) <= 16384
              ORDER BY e.updated_at DESC LIMIT ?3",
         )?;
         let rows = stmt.query_map(
             params![exclude_id, workspace_id, limit as i64],
             Self::map_entry,
         )?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Bounded pool of recent non-sensitive text entries in a workspace for on-demand discovery.
+    pub fn find_version_discovery_pool(
+        &self,
+        workspace_id: i64,
+        limit: usize,
+    ) -> Result<Vec<ClipboardEntry>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT e.id, e.content_type, e.text_content, e.preview_text, e.content_hash,
+                    e.category_id, e.workspace_id, e.folder_id, e.version_group_id, e.source_app, e.is_pinned, e.is_favorite,
+                    e.access_count, e.is_sensitive, e.expires_at, e.created_at, e.updated_at, e.byte_size, e.mime_type,
+                    NULL AS img_id, NULL AS img_hash, NULL AS img_original_path, NULL AS img_thumbnail_path,
+                    NULL AS img_mime_type, NULL AS img_width, NULL AS img_height, NULL AS img_byte_size, NULL AS img_created_at
+             FROM clipboard_entries e
+             WHERE e.workspace_id = ?1
+               AND e.content_type = 'text'
+               AND e.is_sensitive = 0
+               AND e.text_content IS NOT NULL
+               AND length(trim(e.text_content)) > 0
+               AND length(e.text_content) <= 16384
+             ORDER BY e.updated_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![workspace_id, limit as i64], Self::map_entry)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -1974,6 +2149,7 @@ impl Database {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn get_daily_activity(&self, days: usize) -> Result<Vec<(String, usize)>, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let cutoff = (Utc::now() - Duration::days(days as i64)).to_rfc3339();
@@ -1990,6 +2166,310 @@ impl Database {
         })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
+    }
+
+    fn measure_database_bytes(&self) -> u64 {
+        let main_bytes = std::fs::metadata(&self.db_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let wal_path = PathBuf::from(format!("{}-wal", self.db_path.display()));
+        let wal_bytes = std::fs::metadata(wal_path).map(|m| m.len()).unwrap_or(0);
+        main_bytes.saturating_add(wal_bytes)
+    }
+
+    /// Aggregates dashboard analytics directly in SQLite using local timezone conversion
+    /// without loading raw clipboard history entries into memory.
+    pub fn get_statistics_dashboard(
+        &self,
+        range: StatsRange,
+    ) -> Result<StatisticsDashboardData, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let today_local = Local::now().date_naive();
+
+        let cutoff_rfc = range.days().map(|d| {
+            let start_date = today_local - Duration::days(d - 1);
+            start_date
+                .and_hms_opt(0, 0, 0)
+                .and_then(|ndt| ndt.and_local_timezone(Local).earliest())
+                .map(|dt| dt.with_timezone(&Utc).to_rfc3339())
+                .unwrap_or_else(|| (Utc::now() - Duration::days(d)).to_rfc3339())
+        });
+
+        let where_clause = if cutoff_rfc.is_some() {
+            "WHERE datetime(updated_at) >= datetime(?1)"
+        } else {
+            ""
+        };
+
+        // 1. Daily activity in local timezone
+        let daily_sql = format!(
+            "SELECT date(datetime(updated_at, 'localtime')) AS day, COUNT(*)
+             FROM clipboard_entries
+             {where_clause}
+             GROUP BY day
+             ORDER BY day ASC"
+        );
+        let mut day_counts_map: HashMap<String, usize> = HashMap::new();
+        let mut raw_days: Vec<(String, usize)> = Vec::new();
+        {
+            let mut stmt = conn.prepare(&daily_sql)?;
+            let mut rows = if let Some(ref c) = cutoff_rfc {
+                stmt.query(params![c])?
+            } else {
+                stmt.query([])?
+            };
+            while let Some(r) = rows.next()? {
+                let d: Option<String> = r.get(0)?;
+                let cnt: i64 = r.get(1)?;
+                if let Some(day_s) = d {
+                    let c_usize = cnt.max(0) as usize;
+                    day_counts_map.insert(day_s.clone(), c_usize);
+                    raw_days.push((day_s, c_usize));
+                }
+            }
+        }
+        let distinct_active_days = raw_days.len();
+
+        let mut daily_activity: Vec<DailyActivityPoint> = Vec::new();
+        if let Some(days) = range.days() {
+            let start_date = today_local - Duration::days(days - 1);
+            for offset in 0..days {
+                let d = start_date + Duration::days(offset);
+                let iso = d.format("%Y-%m-%d").to_string();
+                let label = d.format("%b %d").to_string();
+                let count = *day_counts_map.get(&iso).unwrap_or(&0);
+                daily_activity.push(DailyActivityPoint {
+                    date_iso: iso,
+                    label,
+                    count,
+                });
+            }
+        } else if !raw_days.is_empty() {
+            let first_d = NaiveDate::parse_from_str(&raw_days[0].0, "%Y-%m-%d").ok();
+            let last_d = raw_days
+                .last()
+                .and_then(|(s, _)| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+            if let (Some(fd), Some(ld)) = (first_d, last_d) {
+                let end_d = ld.max(today_local);
+                let span_days = (end_d - fd).num_days().max(0) + 1;
+                if span_days <= 60 {
+                    for offset in 0..span_days {
+                        let d = fd + Duration::days(offset);
+                        let iso = d.format("%Y-%m-%d").to_string();
+                        let label = d.format("%b %d").to_string();
+                        let count = *day_counts_map.get(&iso).unwrap_or(&0);
+                        daily_activity.push(DailyActivityPoint {
+                            date_iso: iso,
+                            label,
+                            count,
+                        });
+                    }
+                } else {
+                    // Bucket by week for very wide multi-month histories to keep SVG rendering bounded
+                    let mut week_map: HashMap<NaiveDate, usize> = HashMap::new();
+                    for (iso, cnt) in &raw_days {
+                        if let Ok(d) = NaiveDate::parse_from_str(iso, "%Y-%m-%d") {
+                            let days_from_mon = d.weekday().num_days_from_monday() as i64;
+                            let wk_start = d - Duration::days(days_from_mon);
+                            *week_map.entry(wk_start).or_insert(0) += *cnt;
+                        }
+                    }
+                    let mut weeks: Vec<(NaiveDate, usize)> = week_map.into_iter().collect();
+                    weeks.sort_by_key(|(d, _)| *d);
+                    for (d, count) in weeks {
+                        daily_activity.push(DailyActivityPoint {
+                            date_iso: d.format("%Y-%m-%d").to_string(),
+                            label: d.format("%b %d").to_string(),
+                            count,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Mutually exclusive content type breakdown over selected range
+        let content_sql = format!(
+            "SELECT content_type, COUNT(*)
+             FROM clipboard_entries
+             {where_clause}
+             GROUP BY content_type"
+        );
+        let mut ct_counts: HashMap<String, usize> = HashMap::new();
+        let mut filtered_total: usize = 0;
+        {
+            let mut stmt = conn.prepare(&content_sql)?;
+            let mut rows = if let Some(ref c) = cutoff_rfc {
+                stmt.query(params![c])?
+            } else {
+                stmt.query([])?
+            };
+            while let Some(r) = rows.next()? {
+                let ct: String = r.get(0)?;
+                let cnt = (r.get::<_, i64>(1)?).max(0) as usize;
+                filtered_total += cnt;
+                ct_counts.insert(ct, cnt);
+            }
+        }
+
+        let content_breakdown = vec![
+            ContentTypeSlice {
+                content_type: ContentType::Text,
+                label: "Text".to_string(),
+                count: *ct_counts.get("text").unwrap_or(&0),
+            },
+            ContentTypeSlice {
+                content_type: ContentType::Url,
+                label: "Links".to_string(),
+                count: *ct_counts.get("url").unwrap_or(&0),
+            },
+            ContentTypeSlice {
+                content_type: ContentType::Image,
+                label: "Images".to_string(),
+                count: *ct_counts.get("image").unwrap_or(&0),
+            },
+            ContentTypeSlice {
+                content_type: ContentType::File,
+                label: "Files".to_string(),
+                count: *ct_counts.get("file").unwrap_or(&0),
+            },
+        ];
+
+        // 3. Hourly activity (local hour 0..23)
+        let hourly_sql = format!(
+            "SELECT CAST(strftime('%H', datetime(updated_at, 'localtime')) AS INTEGER) AS hr, COUNT(*)
+             FROM clipboard_entries
+             {where_clause}
+             GROUP BY hr"
+        );
+        let mut hourly_activity = [0usize; 24];
+        {
+            let mut stmt = conn.prepare(&hourly_sql)?;
+            let mut rows = if let Some(ref c) = cutoff_rfc {
+                stmt.query(params![c])?
+            } else {
+                stmt.query([])?
+            };
+            while let Some(r) = rows.next()? {
+                let hr: Option<i64> = r.get(0)?;
+                let cnt = (r.get::<_, i64>(1)?).max(0) as usize;
+                if let Some(h) = hr {
+                    if (0..24).contains(&h) {
+                        hourly_activity[h as usize] = cnt;
+                    }
+                }
+            }
+        }
+
+        // 4. Weekday activity (Mon=0 .. Sun=6 in local time)
+        let weekday_sql = format!(
+            "SELECT ((CAST(strftime('%w', datetime(updated_at, 'localtime')) AS INTEGER) + 6) % 7) AS wd, COUNT(*)
+             FROM clipboard_entries
+             {where_clause}
+             GROUP BY wd"
+        );
+        let mut weekday_activity = [0usize; 7];
+        {
+            let mut stmt = conn.prepare(&weekday_sql)?;
+            let mut rows = if let Some(ref c) = cutoff_rfc {
+                stmt.query(params![c])?
+            } else {
+                stmt.query([])?
+            };
+            while let Some(r) = rows.next()? {
+                let wd: Option<i64> = r.get(0)?;
+                let cnt = (r.get::<_, i64>(1)?).max(0) as usize;
+                if let Some(w) = wd {
+                    if (0..7).contains(&w) {
+                        weekday_activity[w as usize] = cnt;
+                    }
+                }
+            }
+        }
+
+        // 5. Top source apps (real recorded metadata only, never fabricated)
+        let apps_where = if cutoff_rfc.is_some() {
+            "WHERE datetime(updated_at) >= datetime(?1) AND source_app IS NOT NULL AND trim(source_app) != ''"
+        } else {
+            "WHERE source_app IS NOT NULL AND trim(source_app) != ''"
+        };
+        let apps_sql = format!(
+            "SELECT source_app, COUNT(*) AS cnt
+             FROM clipboard_entries
+             {apps_where}
+             GROUP BY source_app
+             ORDER BY cnt DESC, source_app ASC
+             LIMIT 8"
+        );
+        let mut top_source_apps = Vec::new();
+        {
+            let mut stmt = conn.prepare(&apps_sql)?;
+            let mut rows = if let Some(ref c) = cutoff_rfc {
+                stmt.query(params![c])?
+            } else {
+                stmt.query([])?
+            };
+            while let Some(r) = rows.next()? {
+                top_source_apps.push(SourceAppStat {
+                    app_name: r.get(0)?,
+                    count: (r.get::<_, i64>(1)?).max(0) as usize,
+                });
+            }
+        }
+
+        let unattr_where = if cutoff_rfc.is_some() {
+            "WHERE datetime(updated_at) >= datetime(?1) AND (source_app IS NULL OR trim(source_app) = '')"
+        } else {
+            "WHERE source_app IS NULL OR trim(source_app) = ''"
+        };
+        let unattr_sql = format!("SELECT COUNT(*) FROM clipboard_entries {unattr_where}");
+        let unattributed_app_count: usize = if let Some(ref c) = cutoff_rfc {
+            conn.query_row(&unattr_sql, params![c], |r| r.get::<_, i64>(0))?
+        } else {
+            conn.query_row(&unattr_sql, [], |r| r.get::<_, i64>(0))?
+        }
+        .max(0) as usize;
+
+        // 6. Real measurable storage values
+        let images_bytes: u64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(byte_size), 0) FROM image_assets",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?
+            .max(0) as u64;
+        let file_refs_bytes: u64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(byte_size), 0) FROM clipboard_entries WHERE content_type = 'file'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?
+            .max(0) as u64;
+        let text_links_bytes: u64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(byte_size), 0) FROM clipboard_entries WHERE content_type IN ('text', 'url')",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?
+            .max(0) as u64;
+        let database_file_bytes = self.measure_database_bytes();
+
+        Ok(StatisticsDashboardData {
+            range,
+            filtered_total,
+            distinct_active_days,
+            daily_activity,
+            content_breakdown,
+            hourly_activity,
+            weekday_activity,
+            top_source_apps,
+            unattributed_app_count,
+            storage: StorageBreakdown {
+                images_bytes,
+                file_refs_bytes,
+                text_links_bytes,
+                database_file_bytes,
+            },
+        })
     }
 }
 
@@ -2307,6 +2787,18 @@ mod tests {
         assert_eq!(items[0].id, k2);
         assert_eq!(items[1].id, k1);
 
+        db.update_paste_kit(
+            kit_id,
+            "Job Application v2",
+            "Updated sequence details",
+            &["work".into(), "forms".into()],
+        )
+        .unwrap();
+        let kits_after = db.list_paste_kits(Some(dev_ws)).unwrap();
+        assert_eq!(kits_after[0].name, "Job Application v2");
+        assert_eq!(kits_after[0].description, "Updated sequence details");
+        assert_eq!(kits_after[0].tags, vec!["work", "forms"]);
+
         let dup_kit = db.duplicate_paste_kit(kit_id).unwrap();
         assert_eq!(db.get_paste_kit_items(dup_kit).unwrap().len(), 2);
 
@@ -2377,6 +2869,166 @@ mod tests {
             reloaded.update_latest_notes.as_deref(),
             Some("Release notes")
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_statistics_dashboard_empty_database() {
+        let (db, dir) = temp_db();
+
+        let d7 = db.get_statistics_dashboard(StatsRange::Last7Days).unwrap();
+        assert_eq!(d7.filtered_total, 0);
+        assert_eq!(d7.distinct_active_days, 0);
+        assert_eq!(d7.daily_activity.len(), 7);
+        assert!(d7.daily_activity.iter().all(|p| p.count == 0));
+        assert!(d7.content_breakdown.iter().all(|s| s.count == 0));
+        assert_eq!(d7.hourly_activity, [0usize; 24]);
+        assert_eq!(d7.weekday_activity, [0usize; 7]);
+        assert!(d7.top_source_apps.is_empty());
+        assert_eq!(d7.unattributed_app_count, 0);
+        assert_eq!(d7.storage.images_bytes, 0);
+        assert!(d7.storage.database_file_bytes > 0);
+
+        let all = db.get_statistics_dashboard(StatsRange::AllTime).unwrap();
+        assert_eq!(all.filtered_total, 0);
+        assert!(all.daily_activity.is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_statistics_dashboard_accuracy_ranges_local_tz_and_no_double_counting() {
+        let (db, dir) = temp_db();
+        let now_local = Local::now();
+
+        let id_text = db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "alpha text body",
+                "text/plain",
+                Some("Firefox"),
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap();
+        let id_url = db
+            .insert_text_entry_with_options(
+                ContentType::Url,
+                "https://example.org/docs",
+                "text/plain",
+                Some("Firefox"),
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap();
+        let id_file = db
+            .insert_text_entry_with_options(
+                ContentType::File,
+                "/home/user/report.pdf",
+                "text/uri-list",
+                Some("Files"),
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap();
+        let id_old_unattributed = db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "archived snippet 20 days old",
+                "text/plain",
+                None,
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap();
+        // Add a snippet in `snippets` table to prove it is NOT double-counted as clipboard text
+        db.create_snippet("Signature", "Regards", None, &[], 1, "sig")
+            .unwrap();
+
+        let t_today = (now_local.date_naive().and_hms_opt(10, 15, 0).unwrap())
+            .and_local_timezone(Local)
+            .earliest()
+            .unwrap();
+        let t_3d = ((now_local.date_naive() - Duration::days(3))
+            .and_hms_opt(14, 30, 0)
+            .unwrap())
+        .and_local_timezone(Local)
+        .earliest()
+        .unwrap();
+        let t_10d = ((now_local.date_naive() - Duration::days(10))
+            .and_hms_opt(21, 5, 0)
+            .unwrap())
+        .and_local_timezone(Local)
+        .earliest()
+        .unwrap();
+        let t_20d = ((now_local.date_naive() - Duration::days(20))
+            .and_hms_opt(8, 0, 0)
+            .unwrap())
+        .and_local_timezone(Local)
+        .earliest()
+        .unwrap();
+
+        {
+            let conn = db.conn.lock().unwrap();
+            for (id, dt) in [
+                (id_text, t_today),
+                (id_url, t_3d),
+                (id_file, t_10d),
+                (id_old_unattributed, t_20d),
+            ] {
+                conn.execute(
+                    "UPDATE clipboard_entries SET updated_at = ?1, created_at = ?1 WHERE id = ?2",
+                    params![dt.with_timezone(&Utc).to_rfc3339(), id],
+                )
+                .unwrap();
+            }
+        }
+
+        let d7 = db.get_statistics_dashboard(StatsRange::Last7Days).unwrap();
+        assert_eq!(d7.filtered_total, 2);
+        assert_eq!(d7.distinct_active_days, 2);
+        assert_eq!(d7.daily_activity.len(), 7);
+        assert_eq!(d7.daily_activity.iter().map(|p| p.count).sum::<usize>(), 2);
+        assert_eq!(d7.hourly_activity[10], 1);
+        assert_eq!(d7.hourly_activity[14], 1);
+        assert_eq!(d7.hourly_activity.iter().sum::<usize>(), 2);
+        assert_eq!(
+            d7.weekday_activity[t_today.date_naive().weekday().num_days_from_monday() as usize],
+            1
+        );
+        assert_eq!(
+            d7.weekday_activity[t_3d.date_naive().weekday().num_days_from_monday() as usize],
+            1
+        );
+
+        let d14 = db.get_statistics_dashboard(StatsRange::Last14Days).unwrap();
+        assert_eq!(d14.filtered_total, 3);
+        assert_eq!(d14.distinct_active_days, 3);
+
+        let d30 = db.get_statistics_dashboard(StatsRange::Last30Days).unwrap();
+        assert_eq!(d30.filtered_total, 4);
+        assert_eq!(d30.distinct_active_days, 4);
+        assert_eq!(d30.unattributed_app_count, 1);
+        assert_eq!(d30.top_source_apps[0].app_name, "Firefox");
+        assert_eq!(d30.top_source_apps[0].count, 2);
+        assert_eq!(d30.top_source_apps[1].app_name, "Files");
+        assert_eq!(d30.top_source_apps[1].count, 1);
+
+        let ct_sum: usize = d30.content_breakdown.iter().map(|s| s.count).sum();
+        assert_eq!(ct_sum, 4);
+        assert_eq!(d30.content_breakdown[0].count, 2); // Text
+        assert_eq!(d30.content_breakdown[1].count, 1); // Links
+        assert_eq!(d30.content_breakdown[2].count, 0); // Images
+        assert_eq!(d30.content_breakdown[3].count, 1); // Files
+
+        assert!(d30.storage.text_links_bytes > 0);
+        assert!(d30.storage.file_refs_bytes > 0);
+        assert!(d30.storage.database_file_bytes > 0);
 
         let _ = std::fs::remove_dir_all(dir);
     }

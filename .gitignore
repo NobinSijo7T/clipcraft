@@ -8,4 +8,5 @@
 *.rs.bk
 
 /security-audit/
+/design-audit/
 .agents/

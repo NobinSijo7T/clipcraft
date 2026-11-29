@@ -1,14 +1,15 @@
-use crate::app::diff::text_similarity_score;
+use crate::app::diff::{assess_version_similarity, discover_clusters_from_entries};
 use crate::app::privacy::{
     detect_active_app, evaluate_text_sensitivity, is_app_excluded, SensitiveAction,
 };
-use crate::app::rules::{default_automation_rules, evaluate_rules};
+use crate::app::rules::{default_automation_rules, evaluate_rules, RuleMatchOutcome};
 use crate::clipboard::detector::detect_text_type;
 use crate::clipboard::{create_adapter, ClipboardAdapter, ClipboardPayload};
 use crate::models::{
-    AppExclusion, AutomationRule, ClipboardEntry, ContentType, Folder, HistoryStats, PasteKit,
-    PasteKitItem, RuleActionKind, RuleConditionKind, SearchQuery, Snippet, Tag, UserSettings,
-    VersionGroup, Workspace, WorkspaceDeleteAction,
+    AppExclusion, AutomationRule, ClipboardEntry, ContentType, DiscoveredVersionCluster,
+    DuplicateHandling, Folder, HistoryStats, PasteKit, PasteKitItem, RuleActionKind,
+    RuleConditionKind, SearchQuery, Snippet, StatisticsDashboardData, StatsRange, Tag,
+    UserSettings, VersionCandidate, VersionGroupSummary, Workspace, WorkspaceDeleteAction,
 };
 use crate::storage::export::{export_to_file, import_from_file, ExportSummary, ImportSummary};
 use crate::storage::{Database, ImageStore};
@@ -21,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use tokio::sync::Notify;
 use tracing::{info, warn};
 
 const MAX_THUMB_CACHE_ENTRIES: usize = 20;
@@ -41,9 +43,11 @@ pub struct AppService {
     last_gtk_pixel_hash: Arc<Mutex<Option<String>>>,
     suppress_next_hash: Arc<Mutex<Option<String>>>,
     thumb_cache: Arc<Mutex<HashMap<String, String>>>,
+    stats_cache: Arc<Mutex<Option<(u64, StatsRange, StatisticsDashboardData)>>>,
     monitor_status: Arc<Mutex<MonitorStatus>>,
     last_rule_match: Arc<Mutex<Option<String>>>,
     revision: Arc<AtomicU64>,
+    revision_notify: Arc<Notify>,
     update_check_generation: Arc<AtomicU64>,
     update_check_in_progress: Arc<AtomicBool>,
     update_state_lock: Arc<Mutex<()>>,
@@ -73,9 +77,11 @@ impl AppService {
             last_gtk_pixel_hash: Arc::new(Mutex::new(None)),
             suppress_next_hash: Arc::new(Mutex::new(None)),
             thumb_cache: Arc::new(Mutex::new(HashMap::with_capacity(MAX_THUMB_CACHE_ENTRIES))),
+            stats_cache: Arc::new(Mutex::new(None)),
             monitor_status: Arc::new(Mutex::new(MonitorStatus::Active)),
             last_rule_match: Arc::new(Mutex::new(None)),
             revision: Arc::new(AtomicU64::new(1)),
+            revision_notify: Arc::new(Notify::new()),
             update_check_generation: Arc::new(AtomicU64::new(0)),
             update_check_in_progress: Arc::new(AtomicBool::new(false)),
             update_state_lock: Arc::new(Mutex::new(())),
@@ -93,6 +99,32 @@ impl AppService {
         }
 
         Ok(service)
+    }
+
+    #[cfg(test)]
+    pub fn new_for_test(
+        db: Database,
+        data_dir: PathBuf,
+        adapter: Box<dyn ClipboardAdapter>,
+    ) -> Self {
+        Self {
+            db,
+            adapter: Arc::new(adapter),
+            last_hash: Arc::new(Mutex::new(None)),
+            last_gtk_pixel_hash: Arc::new(Mutex::new(None)),
+            suppress_next_hash: Arc::new(Mutex::new(None)),
+            thumb_cache: Arc::new(Mutex::new(HashMap::with_capacity(MAX_THUMB_CACHE_ENTRIES))),
+            stats_cache: Arc::new(Mutex::new(None)),
+            monitor_status: Arc::new(Mutex::new(MonitorStatus::Active)),
+            last_rule_match: Arc::new(Mutex::new(None)),
+            revision: Arc::new(AtomicU64::new(1)),
+            revision_notify: Arc::new(Notify::new()),
+            update_check_generation: Arc::new(AtomicU64::new(0)),
+            update_check_in_progress: Arc::new(AtomicBool::new(false)),
+            update_state_lock: Arc::new(Mutex::new(())),
+            running: Arc::new(AtomicBool::new(true)),
+            data_dir,
+        }
     }
 
     pub fn backend_name(&self) -> &'static str {
@@ -139,8 +171,13 @@ impl AppService {
         self.revision.load(Ordering::Relaxed)
     }
 
+    pub fn revision_notifier(&self) -> Arc<Notify> {
+        self.revision_notify.clone()
+    }
+
     fn bump_revision(&self) {
         self.revision.fetch_add(1, Ordering::Relaxed);
+        self.revision_notify.notify_waiters();
     }
 
     /// Bounded in-memory thumbnail cache to avoid repeated disk reads & base64 encoding.
@@ -189,9 +226,12 @@ impl AppService {
                     idle_streak = idle_streak.saturating_add(1);
                 }
 
-                // Adaptive backoff: stay responsive when active, save CPU when idle
-                let delay = if idle_streak > 10 {
-                    (base_poll * 3).min(2000)
+                // Adaptive backoff: responsive when active, deep idle sleep to cut subprocess/SQLite CPU when idle
+                let max_idle_ms = if gtk::is_initialized() { 6000 } else { 5000 };
+                let delay = if idle_streak > 20 {
+                    max_idle_ms
+                } else if idle_streak > 10 {
+                    (base_poll * 5).min(3500)
                 } else if idle_streak > 4 {
                     (base_poll * 2).min(1500)
                 } else {
@@ -274,18 +314,53 @@ impl AppService {
             }
         }
         if let ClipboardPayload::Image { bytes, mime } = payload {
-            if self
-                .db
-                .insert_image_entry(
-                    &bytes,
-                    &mime,
-                    Some("Wayland/GTK"),
-                    settings.active_workspace_id,
-                )
-                .is_ok()
-            {
-                *self.last_hash.lock().unwrap() = Some(hash);
+            if self.ingest_image_with_rules(&bytes, &mime, Some("Wayland/GTK"), &settings, &hash) {
                 self.bump_revision();
+            }
+        }
+    }
+
+    fn evaluate_automation_rules(
+        &self,
+        text: &str,
+        content_type: ContentType,
+        workspace_id: i64,
+    ) -> Option<RuleMatchOutcome> {
+        let rules = match self.db.list_automation_rules() {
+            Ok(rules) => rules,
+            Err(error) => {
+                warn!("Could not load clipboard automation rules: {error}");
+                return None;
+            }
+        };
+        Some(evaluate_rules(&rules, text, content_type, workspace_id))
+    }
+
+    fn record_rule_match(&self, outcome: &RuleMatchOutcome) {
+        if !outcome.matched_reasons.is_empty() {
+            *self.last_rule_match.lock().unwrap() = Some(outcome.matched_reasons.join("; "));
+        }
+    }
+
+    fn apply_rule_actions(&self, entry_id: i64, outcome: &RuleMatchOutcome) {
+        if outcome.mark_pinned {
+            if let Err(error) = self.db.set_pinned(entry_id, true) {
+                warn!("Could not pin clip from automation rule: {error}");
+            }
+        }
+        if outcome.mark_sensitive {
+            if let Err(error) = self.db.set_sensitive(entry_id, true) {
+                warn!("Could not mark clip sensitive from automation rule: {error}");
+            }
+        }
+        for tag_name in &outcome.add_tags {
+            match self.db.create_tag(tag_name, "#A6DDB5") {
+                Ok(tag_id) => {
+                    if let Err(error) = self.db.add_tag_to_entry(entry_id, tag_id) {
+                        warn!("Could not tag clip from automation rule: {error}");
+                    }
+                }
+                Err(error) => warn!("Could not create automation-rule tag: {error}"),
             }
         }
     }
@@ -299,13 +374,15 @@ impl AppService {
         settings: &UserSettings,
         raw_hash: &str,
     ) -> bool {
-        let rules = self.db.list_automation_rules().unwrap_or_default();
-        let outcome = evaluate_rules(&rules, raw_text, ct, settings.active_workspace_id);
+        let Some(outcome) =
+            self.evaluate_automation_rules(raw_text, ct, settings.active_workspace_id)
+        else {
+            return false;
+        };
         if outcome.should_ignore {
             *self.last_hash.lock().unwrap() = Some(raw_hash.to_string());
-            if !outcome.matched_reasons.is_empty() {
-                *self.last_rule_match.lock().unwrap() = Some(outcome.matched_reasons.join("; "));
-            }
+            self.record_rule_match(&outcome);
+            self.bump_revision();
             return false;
         }
 
@@ -313,6 +390,7 @@ impl AppService {
             || match evaluate_text_sensitivity(&outcome.text, settings.sensitive_handling) {
                 SensitiveAction::Skip => {
                     *self.last_hash.lock().unwrap() = Some(raw_hash.to_string());
+                    self.record_rule_match(&outcome);
                     return false;
                 }
                 SensitiveAction::StoreFlagged => true,
@@ -337,21 +415,110 @@ impl AppService {
             is_sensitive,
             target_ws,
         ) {
-            if outcome.mark_pinned {
-                let _ = self.db.set_pinned(entry_id, true);
-            }
-            for tag_name in outcome.add_tags {
-                if let Ok(tid) = self.db.create_tag(&tag_name, "#A6DDB5") {
-                    let _ = self.db.add_tag_to_entry(entry_id, tid);
-                }
-            }
-            if !outcome.matched_reasons.is_empty() {
-                *self.last_rule_match.lock().unwrap() = Some(outcome.matched_reasons.join("; "));
-            }
+            self.apply_rule_actions(entry_id, &outcome);
+            self.record_rule_match(&outcome);
             *self.last_hash.lock().unwrap() = Some(raw_hash.to_string());
             true
         } else {
             false
+        }
+    }
+
+    fn ingest_files_with_rules(
+        &self,
+        raw_uris: &str,
+        mime: &str,
+        source_app: Option<&str>,
+        settings: &UserSettings,
+        raw_hash: &str,
+    ) -> bool {
+        let Some(outcome) = self.evaluate_automation_rules(
+            raw_uris,
+            ContentType::File,
+            settings.active_workspace_id,
+        ) else {
+            return false;
+        };
+        if outcome.should_ignore {
+            *self.last_hash.lock().unwrap() = Some(raw_hash.to_string());
+            self.record_rule_match(&outcome);
+            self.bump_revision();
+            return false;
+        }
+
+        let is_sensitive = outcome.mark_sensitive
+            || match evaluate_text_sensitivity(&outcome.text, settings.sensitive_handling) {
+                SensitiveAction::Skip => {
+                    *self.last_hash.lock().unwrap() = Some(raw_hash.to_string());
+                    self.record_rule_match(&outcome);
+                    return false;
+                }
+                SensitiveAction::StoreFlagged => true,
+                SensitiveAction::StoreNormal => false,
+            };
+        let workspace_id = outcome
+            .assign_workspace_id
+            .unwrap_or(settings.active_workspace_id);
+        match self.db.insert_text_entry_with_options(
+            ContentType::File,
+            &outcome.text,
+            mime,
+            source_app,
+            settings.duplicate_handling,
+            is_sensitive,
+            workspace_id,
+        ) {
+            Ok(Some(entry_id)) => {
+                self.apply_rule_actions(entry_id, &outcome);
+                self.record_rule_match(&outcome);
+                *self.last_hash.lock().unwrap() = Some(raw_hash.to_string());
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                warn!("Could not store clipboard file list: {error}");
+                false
+            }
+        }
+    }
+
+    fn ingest_image_with_rules(
+        &self,
+        bytes: &[u8],
+        mime: &str,
+        source_app: Option<&str>,
+        settings: &UserSettings,
+        raw_hash: &str,
+    ) -> bool {
+        let Some(outcome) =
+            self.evaluate_automation_rules("", ContentType::Image, settings.active_workspace_id)
+        else {
+            return false;
+        };
+        if outcome.should_ignore {
+            *self.last_hash.lock().unwrap() = Some(raw_hash.to_string());
+            self.record_rule_match(&outcome);
+            self.bump_revision();
+            return false;
+        }
+
+        let workspace_id = outcome
+            .assign_workspace_id
+            .unwrap_or(settings.active_workspace_id);
+        match self
+            .db
+            .insert_image_entry(bytes, mime, source_app, workspace_id)
+        {
+            Ok(entry_id) => {
+                self.apply_rule_actions(entry_id, &outcome);
+                self.record_rule_match(&outcome);
+                *self.last_hash.lock().unwrap() = Some(raw_hash.to_string());
+                true
+            }
+            Err(error) => {
+                warn!("Failed to store clipboard image: {error}");
+                false
+            }
         }
     }
 
@@ -446,32 +613,10 @@ impl AppService {
                 if uris.trim().is_empty() {
                     return false;
                 }
-                matches!(
-                    self.db.insert_text_entry_with_options(
-                        ContentType::File,
-                        uris,
-                        mime,
-                        active_app.as_deref(),
-                        settings.duplicate_handling,
-                        false,
-                        settings.active_workspace_id,
-                    ),
-                    Ok(Some(_))
-                )
+                self.ingest_files_with_rules(uris, mime, active_app.as_deref(), settings, &hash)
             }
             ClipboardPayload::Image { bytes, mime } => {
-                match self.db.insert_image_entry(
-                    bytes,
-                    mime,
-                    active_app.as_deref(),
-                    settings.active_workspace_id,
-                ) {
-                    Ok(_) => true,
-                    Err(e) => {
-                        warn!("Failed to store clipboard image: {}", e);
-                        false
-                    }
-                }
+                self.ingest_image_with_rules(bytes, mime, active_app.as_deref(), settings, &hash)
             }
         };
 
@@ -917,8 +1062,25 @@ impl AppService {
         Ok(())
     }
 
-    pub fn get_daily_activity(&self, days: usize) -> Vec<(String, usize)> {
-        self.db.get_daily_activity(days).unwrap_or_default()
+    pub fn get_statistics_dashboard(
+        &self,
+        range: StatsRange,
+    ) -> Result<StatisticsDashboardData, String> {
+        let rev = self.revision();
+        {
+            let guard = self.stats_cache.lock().unwrap();
+            if let Some((cached_rev, cached_range, ref data)) = *guard {
+                if cached_rev == rev && cached_range == range {
+                    return Ok(data.clone());
+                }
+            }
+        }
+        let data = self
+            .db
+            .get_statistics_dashboard(range)
+            .map_err(|e| e.to_string())?;
+        *self.stats_cache.lock().unwrap() = Some((rev, range, data.clone()));
+        Ok(data)
     }
 
     pub fn save_redacted_image(&self, png_bytes: &[u8], workspace_id: i64) -> Result<i64, String> {
@@ -952,6 +1114,20 @@ impl AppService {
             .map_err(|e| e.to_string())?;
         self.bump_revision();
         Ok(id)
+    }
+
+    pub fn update_paste_kit(
+        &self,
+        kit_id: i64,
+        name: &str,
+        description: &str,
+        tags: &[String],
+    ) -> Result<(), String> {
+        self.db
+            .update_paste_kit(kit_id, name, description, tags)
+            .map_err(|e| e.to_string())?;
+        self.bump_revision();
+        Ok(())
     }
 
     pub fn duplicate_paste_kit(&self, kit_id: i64) -> Result<i64, String> {
@@ -1020,11 +1196,34 @@ impl AppService {
         Ok(())
     }
 
-    // Version History & Diff
-    pub fn list_version_groups(&self, workspace_id: Option<i64>) -> Vec<VersionGroup> {
+    // Version History
+    pub fn list_version_group_summaries(
+        &self,
+        workspace_id: Option<i64>,
+    ) -> Vec<VersionGroupSummary> {
         self.db
-            .list_version_groups(workspace_id)
+            .list_version_group_summaries(workspace_id)
             .unwrap_or_default()
+    }
+
+    pub fn rename_version_group(&self, group_id: i64, title: &str) -> Result<(), String> {
+        self.db
+            .rename_version_group(group_id, title)
+            .map_err(|e| e.to_string())?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    pub fn add_entries_to_version_group(
+        &self,
+        group_id: i64,
+        entry_ids: &[i64],
+    ) -> Result<(), String> {
+        self.db
+            .add_entries_to_version_group(group_id, entry_ids)
+            .map_err(|e| e.to_string())?;
+        self.bump_revision();
+        Ok(())
     }
 
     pub fn group_entries_into_version(
@@ -1055,31 +1254,141 @@ impl AppService {
         Ok(())
     }
 
-    pub fn find_similar_entries(&self, entry_id: i64) -> Vec<(ClipboardEntry, f32)> {
-        let Some(target) = self.get_entry(entry_id) else {
-            return Vec::new();
-        };
-        let Some(target_text) = target.text_content.as_deref() else {
-            return Vec::new();
-        };
+    /// Finds candidate previous/related versions for a single text clipboard entry,
+    /// respecting sensitive flags and excluded applications.
+    pub fn find_previous_versions_for_entry(
+        &self,
+        entry_id: i64,
+    ) -> Result<(ClipboardEntry, Vec<VersionCandidate>), String> {
+        let target = self
+            .get_entry(entry_id)
+            .ok_or_else(|| "Selected clipboard item was not found".to_string())?;
+
+        if target.content_type != ContentType::Text {
+            return Err("Version History only supports text clipboard items".to_string());
+        }
+        if target.is_sensitive {
+            return Err("Sensitive items cannot be scanned for Version History".to_string());
+        }
+        let target_text = target
+            .text_content
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| "Selected clipboard item is empty".to_string())?;
+
+        let exclusions = self.db.list_exclusions().unwrap_or_default();
+        if is_app_excluded(target.source_app.as_deref(), &exclusions) {
+            return Err(
+                "Items from excluded applications are hidden from Version History".to_string(),
+            );
+        }
+
         let candidates = self
             .db
-            .find_recent_text_candidates(entry_id, target.workspace_id, 30)
-            .unwrap_or_default();
-        let mut matched: Vec<(ClipboardEntry, f32)> = candidates
+            .find_recent_text_candidates(entry_id, target.workspace_id, 100)
+            .map_err(|e| e.to_string())?;
+
+        let mut matched: Vec<VersionCandidate> = candidates
             .into_iter()
+            .filter(|c| !c.is_sensitive)
+            .filter(|c| !is_app_excluded(c.source_app.as_deref(), &exclusions))
+            .filter(|c| match (target.version_group_id, c.version_group_id) {
+                (Some(g1), Some(g2)) => g1 != g2,
+                _ => true,
+            })
             .filter_map(|c| {
                 let txt = c.text_content.as_deref()?;
-                let score = text_similarity_score(target_text, txt);
-                if score >= 0.40 {
-                    Some((c, score))
-                } else {
-                    None
-                }
+                let (score, reason) = assess_version_similarity(target_text, txt)?;
+                Some(VersionCandidate {
+                    entry: c,
+                    similarity_score: score,
+                    reason: reason.to_string(),
+                })
             })
             .collect();
-        matched.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        matched
+
+        matched.sort_by(|a, b| {
+            b.similarity_score
+                .partial_cmp(&a.similarity_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        matched.truncate(25);
+        Ok((target, matched))
+    }
+
+    /// Scans recent eligible text entries in the given workspace to propose related version clusters.
+    pub fn discover_version_clusters(
+        &self,
+        workspace_id: i64,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<DiscoveredVersionCluster>, String> {
+        let exclusions = self.db.list_exclusions().unwrap_or_default();
+        let pool = self
+            .db
+            .find_version_discovery_pool(workspace_id, 120)
+            .map_err(|e| e.to_string())?;
+
+        let filtered: Vec<ClipboardEntry> = pool
+            .into_iter()
+            .filter(|e| !e.is_sensitive)
+            .filter(|e| !is_app_excluded(e.source_app.as_deref(), &exclusions))
+            .collect();
+
+        Ok(discover_clusters_from_entries(filtered, cancel))
+    }
+
+    /// Safely restores a historical version to the system clipboard and records it as a new
+    /// clipboard history event without modifying or deleting any existing versions.
+    pub fn restore_version_entry(&self, id: i64) -> Result<i64, String> {
+        let entry = self
+            .db
+            .get_entry(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Selected version could not be found".to_string())?;
+
+        let text = entry
+            .text_content
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| "Selected version has no text content to restore".to_string())?;
+
+        let payload = ClipboardPayload::Text {
+            text: text.to_string(),
+            mime: entry.mime_type.clone(),
+        };
+
+        let hash = payload.content_hash();
+        *self.last_hash.lock().unwrap() = Some(hash.clone());
+        *self.suppress_next_hash.lock().unwrap() = Some(hash);
+
+        if gtk::is_initialized() {
+            Self::write_payload_gtk(payload);
+        } else {
+            self.adapter.write(&payload).map_err(|e| e.to_string())?;
+        }
+
+        let new_id = self
+            .db
+            .insert_text_entry_with_options(
+                entry.content_type,
+                text,
+                &entry.mime_type,
+                Some("ClipCraft Restore"),
+                DuplicateHandling::KeepBoth,
+                entry.is_sensitive,
+                entry.workspace_id,
+            )
+            .map_err(|e| e.to_string())?
+            .unwrap_or(id);
+
+        let _ = self.db.increment_access_count(id);
+        self.bump_revision();
+
+        let settings = self.get_settings();
+        if settings.show_notifications {
+            notifications::send_notification("ClipCraft", "Restored version to clipboard");
+        }
+        Ok(new_id)
     }
 
     pub fn import_bundle(&self, src: &Path) -> Result<ImportSummary, String> {
@@ -1283,5 +1592,477 @@ impl AppService {
             image_storage_bytes: 0,
             recent_24h_count: 0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clipboard::ClipboardError;
+    use crate::models::DuplicateHandling;
+    use crate::storage::ImageStore;
+    use std::time::Instant;
+
+    struct MockAdapter {
+        written: Arc<Mutex<Vec<String>>>,
+        fail_write: bool,
+    }
+
+    impl ClipboardAdapter for MockAdapter {
+        fn backend_name(&self) -> &'static str {
+            "Mock"
+        }
+
+        fn read(&self) -> Result<Option<ClipboardPayload>, ClipboardError> {
+            Ok(None)
+        }
+
+        fn write(&self, payload: &ClipboardPayload) -> Result<(), ClipboardError> {
+            if self.fail_write {
+                return Err(ClipboardError::Unavailable("Mock failure".to_string()));
+            }
+            if let ClipboardPayload::Text { text, .. } = payload {
+                self.written.lock().unwrap().push(text.clone());
+            }
+            Ok(())
+        }
+    }
+
+    fn test_service(fail_write: bool) -> (AppService, Arc<Mutex<Vec<String>>>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "clipcraft_mgr_test_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ImageStore::new(&dir).unwrap();
+        let db = Database::open(&dir.join("test.db"), store).unwrap();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let adapter = Box::new(MockAdapter {
+            written: written.clone(),
+            fail_write,
+        });
+        let svc = AppService::new_for_test(db, dir.clone(), adapter);
+        (svc, written, dir)
+    }
+
+    #[test]
+    fn test_automation_rules_apply_to_file_and_image_payloads() {
+        let (svc, _written, dir) = test_service(false);
+        let settings = svc.get_settings();
+
+        svc.create_rule(
+            "Ignore file clips",
+            1,
+            None,
+            RuleConditionKind::ContentType,
+            "file",
+            RuleActionKind::Ignore,
+            "",
+        )
+        .unwrap();
+        let uris = "file:///tmp/private-document.txt";
+        let file_hash = ClipboardPayload::Files {
+            uris: uris.to_string(),
+            mime: "text/uri-list".to_string(),
+        }
+        .content_hash();
+        assert!(!svc.ingest_files_with_rules(
+            uris,
+            "text/uri-list",
+            Some("Editor"),
+            &settings,
+            &file_hash,
+        ));
+        assert!(svc
+            .query_entries(&SearchQuery {
+                content_type: Some(ContentType::File),
+                ..Default::default()
+            })
+            .is_empty());
+
+        svc.db
+            .reset_default_automation_rules(&[
+                AutomationRule {
+                    id: 0,
+                    name: "Pin images".to_string(),
+                    enabled: true,
+                    priority: 1,
+                    workspace_id: None,
+                    condition_kind: RuleConditionKind::ContentType,
+                    condition_value: "image".to_string(),
+                    action_kind: RuleActionKind::Pin,
+                    action_value: String::new(),
+                    created_at: Utc::now(),
+                },
+                AutomationRule {
+                    id: 0,
+                    name: "Mark images sensitive".to_string(),
+                    enabled: true,
+                    priority: 2,
+                    workspace_id: None,
+                    condition_kind: RuleConditionKind::ContentType,
+                    condition_value: "image".to_string(),
+                    action_kind: RuleActionKind::MarkSensitive,
+                    action_value: String::new(),
+                    created_at: Utc::now(),
+                },
+                AutomationRule {
+                    id: 0,
+                    name: "Tag images".to_string(),
+                    enabled: true,
+                    priority: 3,
+                    workspace_id: None,
+                    condition_kind: RuleConditionKind::ContentType,
+                    condition_value: "image".to_string(),
+                    action_kind: RuleActionKind::AddTag,
+                    action_value: "image-rule".to_string(),
+                    created_at: Utc::now(),
+                },
+            ])
+            .unwrap();
+
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
+        let mut encoded_image = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut encoded_image, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = encoded_image.into_inner();
+        let image_hash = ClipboardPayload::Image {
+            bytes: bytes.clone(),
+            mime: "image/png".to_string(),
+        }
+        .content_hash();
+
+        assert!(svc.ingest_image_with_rules(
+            &bytes,
+            "image/png",
+            Some("Screenshot"),
+            &settings,
+            &image_hash,
+        ));
+        let image_entry = svc
+            .query_entries(&SearchQuery {
+                content_type: Some(ContentType::Image),
+                ..Default::default()
+            })
+            .into_iter()
+            .next()
+            .expect("rule-processed image should be stored");
+        assert!(image_entry.is_pinned);
+        assert!(image_entry.is_sensitive);
+        assert!(image_entry.tags.iter().any(|tag| tag.name == "image-rule"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_reset_defaults_applies_tracking_rule_to_new_clip() {
+        let (svc, _written, dir) = test_service(false);
+        svc.reset_default_rules().unwrap();
+
+        let url = "https://example.com/docs?utm_source=news&id=42";
+        svc.ingest_gtk_text(url.to_string());
+
+        let entries = svc.query_entries(&SearchQuery {
+            content_type: Some(ContentType::Url),
+            ..Default::default()
+        });
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].text_content.as_deref(),
+            Some("https://example.com/docs?id=42")
+        );
+        assert!(svc
+            .last_rule_match()
+            .is_some_and(|reason| reason.contains("Strip UTM & Tracking Params")));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_custom_automation_rule_pins_new_matching_clip() {
+        let (svc, _written, dir) = test_service(false);
+        svc.create_rule(
+            "Pin matching notes",
+            10,
+            None,
+            RuleConditionKind::Contains,
+            "automate-me",
+            RuleActionKind::Pin,
+            "",
+        )
+        .unwrap();
+
+        svc.ingest_gtk_text("Please automate-me this clipboard note".to_string());
+
+        let entries = svc.query_entries(&SearchQuery {
+            text: "automate-me".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].is_pinned);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_version_discovery_group_lifecycle_and_safe_restore() {
+        let (svc, written, dir) = test_service(false);
+
+        let e1 = svc
+            .db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "Project Proposal: build local clipboard history manager in Rust",
+                "text/plain",
+                Some("Notes"),
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap()
+            .unwrap();
+        let e2 = svc
+            .db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "Project Proposal: build local clipboard history manager in Rust with version compare",
+                "text/plain",
+                Some("Notes"),
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap()
+            .unwrap();
+        let unrelated = svc
+            .db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "Grocery shopping list: apples, oat milk, coffee beans",
+                "text/plain",
+                Some("Notes"),
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap()
+            .unwrap();
+
+        // Missing entry returns error
+        assert!(svc.find_previous_versions_for_entry(999_999).is_err());
+
+        // Discovery from entry finds e1 and excludes unrelated
+        let (_anchor, candidates) = svc.find_previous_versions_for_entry(e2).unwrap();
+        assert!(candidates.iter().any(|c| c.entry.id == e1));
+        assert!(!candidates.iter().any(|c| c.entry.id == unrelated));
+
+        // Workspace cluster discovery finds the cluster without auto-grouping
+        let cancel = AtomicBool::new(false);
+        let clusters = svc.discover_version_clusters(1, &cancel).unwrap();
+        assert_eq!(clusters.len(), 1);
+        assert!(svc.list_version_group_summaries(Some(1)).is_empty());
+
+        // Confirm group creation, rename, restore older version, remove individual, ungroup all
+        let gid = svc
+            .group_entries_into_version(&[e1, e2], "Initial Draft", 1)
+            .unwrap();
+        svc.rename_version_group(gid, "Project Proposal").unwrap();
+        let summaries = svc.list_version_group_summaries(Some(1));
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].group.title, "Project Proposal");
+        assert_eq!(summaries[0].version_count, 2);
+
+        // Restore older version (e1): writes to clipboard, records new event, preserves e1 & e2
+        let restored_id = svc.restore_version_entry(e1).unwrap();
+        assert_ne!(restored_id, e1);
+        assert_eq!(
+            written.lock().unwrap().last().map(String::as_str),
+            Some("Project Proposal: build local clipboard history manager in Rust")
+        );
+        assert!(svc.get_entry(e1).is_some());
+        assert!(svc.get_entry(e2).is_some());
+
+        // Remove individual version keeps original clip in library
+        svc.ungroup_entry(e1).unwrap();
+        assert!(svc.get_entry(e1).is_some());
+        assert_eq!(
+            svc.list_version_group_summaries(Some(1))[0].version_count,
+            1
+        );
+
+        // Ungroup all preserves remaining clip in library
+        svc.delete_version_group(gid, false).unwrap();
+        assert!(svc.list_version_group_summaries(Some(1)).is_empty());
+        assert!(svc.get_entry(e2).is_some());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_version_privacy_exclusions_and_restore_failure() {
+        let (svc, _written, dir) = test_service(true);
+
+        svc.add_exclusion("KeePassXC").unwrap();
+        let excluded_id = svc
+            .db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "Project Proposal: confidential draft from excluded app",
+                "text/plain",
+                Some("KeePassXC"),
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap()
+            .unwrap();
+        let normal_id = svc
+            .db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "Project Proposal: confidential draft from normal editor",
+                "text/plain",
+                Some("Editor"),
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap()
+            .unwrap();
+        let sensitive_id = svc
+            .db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "Project Proposal: api_key=secret_token_value_123456",
+                "text/plain",
+                Some("Editor"),
+                DuplicateHandling::KeepBoth,
+                true,
+                1,
+            )
+            .unwrap()
+            .unwrap();
+
+        // Excluded app and sensitive entries are rejected as anchors and excluded from discovery
+        assert!(svc.find_previous_versions_for_entry(excluded_id).is_err());
+        assert!(svc.find_previous_versions_for_entry(sensitive_id).is_err());
+
+        let (_anchor, candidates) = svc.find_previous_versions_for_entry(normal_id).unwrap();
+        assert!(!candidates.iter().any(|c| c.entry.id == excluded_id));
+        assert!(!candidates.iter().any(|c| c.entry.id == sensitive_id));
+
+        // Private mode blocks ingestion into history
+        let mut settings = svc.get_settings();
+        settings.private_mode = true;
+        svc.save_settings(&settings).unwrap();
+        svc.ingest_gtk_text("Private mode clipboard note should not be saved".to_string());
+        let all = svc.query_entries(&SearchQuery {
+            text: "Private mode clipboard note".to_string(),
+            ..Default::default()
+        });
+        assert!(all.is_empty());
+
+        // Failed clipboard write returns Err cleanly without crashing
+        assert!(svc.restore_version_entry(normal_id).is_err());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_version_discovery_large_history_bounded_performance() {
+        let (svc, _written, dir) = test_service(false);
+
+        for i in 0..400 {
+            let text = format!(
+                "Unique log entry number {} with distinct payload token_{}",
+                i, i
+            );
+            svc.db
+                .insert_text_entry_with_options(
+                    ContentType::Text,
+                    &text,
+                    "text/plain",
+                    Some("Terminal"),
+                    DuplicateHandling::KeepBoth,
+                    false,
+                    1,
+                )
+                .unwrap();
+        }
+
+        let start = Instant::now();
+        let cancel = AtomicBool::new(false);
+        let clusters = svc.discover_version_clusters(1, &cancel).unwrap();
+        let elapsed = start.elapsed();
+
+        assert!(elapsed.as_millis() < 1500, "Discovery took {:?}", elapsed);
+        assert!(clusters.len() <= 12);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_statistics_dashboard_cache_and_invalidation() {
+        let (svc, _written, dir) = test_service(false);
+
+        let initial = svc
+            .get_statistics_dashboard(StatsRange::Last14Days)
+            .unwrap();
+        assert_eq!(initial.filtered_total, 0);
+
+        svc.ingest_gtk_text("First stats test clip".to_string());
+        let updated = svc
+            .get_statistics_dashboard(StatsRange::Last14Days)
+            .unwrap();
+        assert_eq!(updated.filtered_total, 1);
+
+        // Second call hits cache with identical result
+        let cached = svc
+            .get_statistics_dashboard(StatsRange::Last14Days)
+            .unwrap();
+        assert_eq!(cached, updated);
+
+        // Different range bypasses range mismatch and returns matching range
+        let d7 = svc.get_statistics_dashboard(StatsRange::Last7Days).unwrap();
+        assert_eq!(d7.range, StatsRange::Last7Days);
+        assert_eq!(d7.filtered_total, 1);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_statistics_dashboard_large_history_performance() {
+        let (svc, _written, dir) = test_service(false);
+
+        for i in 0..1000 {
+            let text = format!("Stats benchmark clipboard entry #{}", i);
+            svc.db
+                .insert_text_entry_with_options(
+                    ContentType::Text,
+                    &text,
+                    "text/plain",
+                    Some("Terminal"),
+                    DuplicateHandling::KeepBoth,
+                    false,
+                    1,
+                )
+                .unwrap();
+        }
+        svc.bump_revision();
+
+        let start = Instant::now();
+        let dash = svc
+            .get_statistics_dashboard(StatsRange::Last30Days)
+            .unwrap();
+        let elapsed = start.elapsed();
+
+        assert_eq!(dash.filtered_total, 1000);
+        assert_eq!(dash.top_source_apps[0].app_name, "Terminal");
+        assert_eq!(dash.top_source_apps[0].count, 1000);
+        assert!(elapsed.as_millis() < 250, "Stats query took {:?}", elapsed);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

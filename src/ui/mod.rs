@@ -4,7 +4,6 @@ pub mod command_palette;
 pub mod dashboard;
 pub mod onboarding;
 pub mod paste_guard_modal;
-pub mod paste_kits;
 pub mod popup;
 pub mod preview_modal;
 pub mod rules;

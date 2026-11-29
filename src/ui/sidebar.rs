@@ -14,7 +14,6 @@ pub enum NavSection {
     Pinned,
     Favorites,
     Snippets,
-    PasteKits,
     Versions,
     Timeline,
     Rules,
@@ -35,7 +34,6 @@ enum IconKind {
     Pinned,
     Favorites,
     Snippets,
-    PasteKits,
     Versions,
     Timeline,
     Rules,
@@ -73,10 +71,6 @@ fn SidebarIcon(kind: IconKind) -> Element {
                 IconKind::Snippets => rsx! {
                     path { d: "M5.5 4.5L2 8L5.5 11.5M10.5 4.5L14 8L10.5 11.5M9 3.5L7 12.5", stroke: "currentColor", stroke_width: "1.4", stroke_linecap: "round", stroke_linejoin: "round" }
                 },
-                IconKind::PasteKits => rsx! {
-                    rect { x: "2.5", y: "3", width: "11", height: "10", rx: "2", stroke: "currentColor", stroke_width: "1.4" }
-                    path { d: "M2.5 6.5H13.5M6.5 9.5H9.5", stroke: "currentColor", stroke_width: "1.4", stroke_linecap: "round" }
-                },
                 IconKind::Versions => rsx! {
                     circle { cx: "4.5", cy: "4", r: "1.5", stroke: "currentColor", stroke_width: "1.4" }
                     circle { cx: "4.5", cy: "12", r: "1.5", stroke: "currentColor", stroke_width: "1.4" }
@@ -99,8 +93,8 @@ fn SidebarIcon(kind: IconKind) -> Element {
                     path { d: "M3 13V9M8 13V4M13 13V6.5", stroke: "currentColor", stroke_width: "1.6", stroke_linecap: "round" }
                 },
                 IconKind::Settings => rsx! {
-                    circle { cx: "8", cy: "8", r: "2.2", stroke: "currentColor", stroke_width: "1.4" }
-                    path { d: "M8 2V3.5M8 12.5V14M2 8H3.5M12.5 8H14M3.8 3.8L4.9 4.9M11.1 11.1L12.2 12.2M12.2 3.8L11.1 4.9M4.9 11.1L3.8 12.2", stroke: "currentColor", stroke_width: "1.4", stroke_linecap: "round" }
+                    path { d: "M7 1.5H9L9.4 3.2C9.9 3.3 10.3 3.5 10.7 3.7L12.2 2.8L13.6 4.2L12.7 5.7C12.9 6.1 13.1 6.5 13.2 7L14.9 7.4V9.4L13.2 9.8C13.1 10.3 12.9 10.7 12.7 11.1L13.6 12.6L12.2 14L10.7 13.1C10.3 13.3 9.9 13.5 9.4 13.6L9 15.3H7L6.6 13.6C6.1 13.5 5.7 13.3 5.3 13.1L3.8 14L2.4 12.6L3.3 11.1C3.1 10.7 2.9 10.3 2.8 9.8L1.1 9.4V7.4L2.8 7C2.9 6.5 3.1 6.1 3.3 5.7L2.4 4.2L3.8 2.8L5.3 3.7C5.7 3.5 6.1 3.3 6.6 3.2L7 1.5Z", stroke: "currentColor", stroke_width: "1.2", stroke_linejoin: "round" }
+                    circle { cx: "8", cy: "8.4", r: "2", stroke: "currentColor", stroke_width: "1.2" }
                 },
                 IconKind::Private => rsx! {
                     path { d: "M8 2L13 4V7.8C13 10.8 10.9 13.2 8 14C5.1 13.2 3 10.8 3 7.8V4L8 2Z", stroke: "currentColor", stroke_width: "1.4", stroke_linejoin: "round" }
@@ -187,6 +181,7 @@ pub fn Sidebar(
                 button {
                     class: "rail-icon-btn",
                     title: "Expand sidebar",
+                    "aria-label": "Expand sidebar",
                     onclick: move |_| on_toggle_collapse.call(()),
                     "»"
                 }
@@ -202,8 +197,7 @@ pub fn Sidebar(
                     (NavSection::Pinned, IconKind::Pinned, "Pinned"),
                     (NavSection::Favorites, IconKind::Favorites, "Favorites"),
                     (NavSection::Snippets, IconKind::Snippets, "Snippets"),
-                    (NavSection::PasteKits, IconKind::PasteKits, "Paste Kits"),
-                    (NavSection::Versions, IconKind::Versions, "Version Diffs"),
+                    (NavSection::Versions, IconKind::Versions, "Version History"),
                     (NavSection::Timeline, IconKind::Timeline, "Timeline"),
                     (NavSection::Rules, IconKind::Rules, "Automation Rules"),
                 ] {
@@ -271,12 +265,14 @@ pub fn Sidebar(
                     class: "btn-icon",
                     style: "font-size: 16px; padding: 4px 8px;",
                     title: "Collapse sidebar",
+                    "aria-label": "Collapse sidebar",
                     onclick: move |_| on_toggle_collapse.call(()),
                     "«"
                 }
             }
 
-            div { class: "nav-section",
+            div { class: "sidebar-scroll",
+                div { class: "nav-section",
                 div { style: "display: flex; justify-content: space-between; align-items: center; padding-right: 4px;",
                     div { class: "nav-label", "Workspace" }
                     button {
@@ -484,19 +480,11 @@ pub fn Sidebar(
                     }
                 }
                 button {
-                    class: if active == NavSection::PasteKits { "nav-item active" } else { "nav-item" },
-                    onclick: move |_| on_select.call(NavSection::PasteKits),
-                    span { class: "nav-item-left",
-                        SidebarIcon { kind: IconKind::PasteKits }
-                        "Paste Kits"
-                    }
-                }
-                button {
                     class: if active == NavSection::Versions { "nav-item active" } else { "nav-item" },
                     onclick: move |_| on_select.call(NavSection::Versions),
                     span { class: "nav-item-left",
                         SidebarIcon { kind: IconKind::Versions }
-                        "Version Diffs"
+                        "Version History"
                     }
                 }
                 button {
@@ -609,6 +597,7 @@ pub fn Sidebar(
                     }
                 }
             }
+            }
 
             div { class: "sidebar-footer",
                 button {
@@ -688,6 +677,8 @@ pub fn Sidebar(
                     onclick: move |_| delete_ws_target.set(None),
                     div {
                         class: "modal-panel",
+                        role: "dialog",
+                        "aria-modal": "true",
                         style: "max-width: 460px;",
                         onclick: move |ev| ev.stop_propagation(),
                         div { class: "modal-header",
