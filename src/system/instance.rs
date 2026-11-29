@@ -15,6 +15,7 @@ pub fn acquire_single_instance(data_dir: &Path) -> Option<InstanceGuard> {
     // Open (or create) lock file; do NOT truncate before we hold the lock.
     let file = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .write(true)
         .open(&lock_path)
         .ok()?;
