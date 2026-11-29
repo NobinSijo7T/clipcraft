@@ -7,14 +7,15 @@ use thiserror::Error;
 
 // AUD-005: Path traversal guard — verify path is inside expected directory
 fn assert_path_contained(path: &Path, dir: &Path) -> Result<(), ImageStoreError> {
-    let canonical_path = fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf());
-    let canonical_dir = fs::canonicalize(dir)
-        .unwrap_or_else(|_| dir.to_path_buf());
+    let canonical_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     if !canonical_path.starts_with(&canonical_dir) {
         return Err(ImageStoreError::Io(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            format!("Path traversal blocked: {:?} not under {:?}", canonical_path, canonical_dir),
+            format!(
+                "Path traversal blocked: {:?} not under {:?}",
+                canonical_path, canonical_dir
+            ),
         )));
     }
     // Reject symlinks that might escape the store directory
@@ -105,9 +106,7 @@ impl ImageStore {
             .or_else(|_| image::load_from_memory(raw_bytes))?;
         if img.width() > 16384 || img.height() > 16384 {
             return Err(ImageStoreError::Image(image::ImageError::Limits(
-                image::error::LimitError::from_kind(
-                    image::error::LimitErrorKind::DimensionError,
-                ),
+                image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError),
             )));
         }
 

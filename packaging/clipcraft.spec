@@ -24,7 +24,7 @@ Requires:       libxdo
 Requires:       wl-clipboard
 Requires:       libnotify
 Requires:       hicolor-icon-theme
-Requires:       xorg-x11-utils
+Requires:       xprop
 Requires:       curl
 
 %description

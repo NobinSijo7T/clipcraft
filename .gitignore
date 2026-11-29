@@ -6,4 +6,5 @@
 *.db-wal
 *.db-shm
 *.rs.bk
-*.DESIGN.md
+
+/security-audit/

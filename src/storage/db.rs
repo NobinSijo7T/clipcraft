@@ -662,7 +662,8 @@ impl Database {
 
         if retention_days > 0 {
             // AUD-023: clamp retention_days to avoid i64 overflow (100 years max)
-            let cutoff = (Utc::now() - Duration::days((retention_days as i64).min(36500))).to_rfc3339();
+            let cutoff =
+                (Utc::now() - Duration::days((retention_days as i64).min(36500))).to_rfc3339();
             deleted += conn.execute(
                 "DELETE FROM clipboard_entries WHERE id IN (
                     SELECT e.id FROM clipboard_entries e
@@ -689,7 +690,9 @@ impl Database {
         }
 
         // AUD-023: saturating_mul to prevent u64 overflow
-        let max_bytes = max_image_storage_mb.saturating_mul(1024).saturating_mul(1024);
+        let max_bytes = max_image_storage_mb
+            .saturating_mul(1024)
+            .saturating_mul(1024);
         if max_bytes > 0 {
             for _ in 0..50 {
                 let total_bytes: i64 = conn.query_row(

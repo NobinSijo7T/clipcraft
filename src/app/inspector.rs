@@ -304,15 +304,19 @@ pub fn sanitize_html(html: &str, allow_remote: bool) -> String {
         Regex::new(r"(?is)</?(iframe|object|embed|meta|link|base)\b[^>]*>").unwrap()
     });
     // AUD-004: [\s/] catches <svg/onload=...> and <img/onerror=...>
-    let event_re = EVENT_RE
-        .get_or_init(|| Regex::new(r#"(?is)[\s/]on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
+    let event_re = EVENT_RE.get_or_init(|| {
+        Regex::new(r#"(?is)[\s/]on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap()
+    });
     // AUD-004: cover data:, vbscript: and entity-encoded javascript:
     let js_uri_re = JS_URI_RE.get_or_init(|| {
-        Regex::new(r#"(?is)(href|src|action)\s*=\s*["']?\s*(javascript|data|vbscript)\s*:[^"'\s>]*"#).unwrap()
+        Regex::new(
+            r#"(?is)(href|src|action)\s*=\s*["']?\s*(javascript|data|vbscript)\s*:[^"'\s>]*"#,
+        )
+        .unwrap()
     });
     // AUD-004: protocol-relative URLs (src=//evil.com)
-    let proto_rel_re = PROTO_REL_RE
-        .get_or_init(|| Regex::new(r#"(?is)\bsrc\s*=\s*["']//"#).unwrap());
+    let proto_rel_re =
+        PROTO_REL_RE.get_or_init(|| Regex::new(r#"(?is)\bsrc\s*=\s*["']//"#).unwrap());
     // AUD-004: srcset and poster attributes may load remote resources
     let srcset_re = SRCSET_RE
         .get_or_init(|| Regex::new(r#"(?is)\bsrcset\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
@@ -325,10 +329,12 @@ pub fn sanitize_html(html: &str, allow_remote: bool) -> String {
     let data_uri_re = DATA_URI_RE
         .get_or_init(|| Regex::new(r#"(?is)\bsrc\s*=\s*['"]\s*data:[^'"]*['"]\b"#).unwrap());
     // AUD-004: formaction and xlink:href
-    let formaction_re = FORMACTION_RE
-        .get_or_init(|| Regex::new(r#"(?is)\bformaction\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
-    let xlink_re = XLINK_RE
-        .get_or_init(|| Regex::new(r#"(?is)\bxlink:href\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
+    let formaction_re = FORMACTION_RE.get_or_init(|| {
+        Regex::new(r#"(?is)\bformaction\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap()
+    });
+    let xlink_re = XLINK_RE.get_or_init(|| {
+        Regex::new(r#"(?is)\bxlink:href\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap()
+    });
     let remote_src_re = REMOTE_SRC_RE.get_or_init(|| {
         Regex::new(r#"(?is)\bsrc\s*=\s*("https?://[^"]*"|'https?://[^']*')"#).unwrap()
     });

@@ -34,6 +34,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
 
       - name: Install Fedora build and packaging dependencies
         run: |
@@ -209,6 +210,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
 
       - name: Install Debian/Ubuntu build and packaging dependencies
         run: |
@@ -338,6 +340,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
 
       - name: Read project version from Cargo.toml
         id: meta
@@ -363,12 +366,51 @@ jobs:
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.rpm' -print -quit)"
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.deb' -print -quit)"
 
+      - name: Generate structured release notes
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          TAG="v${VERSION}"
+          PREV_TAG="$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n1 || true)"
+          SHORT_SHA="$(git rev-parse --short=8 HEAD)"
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+          if [ -n "${PREV_TAG}" ]; then
+            COMMITS="$(git log --no-merges --pretty=format:'- %s (%h)' "${PREV_TAG}..HEAD")"
+            COMPARE_LINK="https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+          else
+            COMMITS="$(git log --no-merges --pretty=format:'- %s (%h)' -n 20)"
+            COMPARE_LINK="https://github.com/${{ github.repository }}/commits/${TAG}"
+          fi
+
+          RPM_FILE="$(basename "$(find release-assets -maxdepth 1 -type f -name '*.rpm' | head -n1)")"
+          DEB_FILE="$(basename "$(find release-assets -maxdepth 1 -type f -name '*.deb' | head -n1)")"
+          RPM_SHA="$(sha256sum "release-assets/${RPM_FILE}" | awk '{print $1}')"
+          DEB_SHA="$(sha256sum "release-assets/${DEB_FILE}" | awk '{print $1}')"
+
+          {
+            printf '## Release\n'
+            printf '%s is a release of ClipCraft featuring clipboard history, privacy & security hardening, and Linux desktop improvements.\n\n' "${TAG}"
+            printf '## Changelog\n'
+            printf '%s\n\n' "${COMMITS}"
+            printf 'Full list of changes: [%s...%s](%s)\n\n' "${PREV_TAG:-initial}" "${TAG}" "${COMPARE_LINK}"
+            printf '## Install\n'
+            printf '**Fedora / RHEL (RPM):**\n'
+            printf '```bash\nsudo dnf install -y ./%s\n```\n\n' "${RPM_FILE}"
+            printf '**Debian / Ubuntu (DEB):**\n'
+            printf '```bash\nsudo apt install -y ./%s\n```\n\n' "${DEB_FILE}"
+            printf '## Build\n'
+            printf 'Every package here was built by GitHub Actions, not on a local machine: [Package Builds run #%s](%s) (commit `%s`).\n' "${{ github.run_id }}" "${RUN_URL}" "${SHORT_SHA}"
+            printf -- '- `%s` SHA-256: `%s`\n' "${RPM_FILE}" "${RPM_SHA}"
+            printf -- '- `%s` SHA-256: `%s`\n' "${DEB_FILE}" "${DEB_SHA}"
+          } > release_notes.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.meta.outputs.version }}
           name: ClipCraft v${{ steps.meta.outputs.version }}
-          generate_release_notes: true
+          body_path: release_notes.md
+          generate_release_notes: false
           files: |
             release-assets/*.rpm
             release-assets/*.deb

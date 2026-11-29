@@ -181,8 +181,8 @@ pub fn fetch_url_title(raw: &str) -> Result<String, String> {
     // AUD-007: use regex directly on `html` to avoid byte-offset mismatch
     // when lowercasing Unicode chars (e.g. İ → 2-byte) would shift indices.
     static TITLE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let title_re = TITLE_RE
-        .get_or_init(|| regex::Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+    let title_re =
+        TITLE_RE.get_or_init(|| regex::Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
     if let Some(caps) = title_re.captures(html.as_ref()) {
         if let Some(m) = caps.get(1) {
             let title = m.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
