@@ -203,7 +203,7 @@ jobs:
           dpkg-deb --build --root-owner-group "${STAGE}/old-package" "${STAGE}/clipcraft-old.deb"
 
           sudo apt-get install -y "${STAGE}/clipcraft-old.deb"
-          sudo apt-get install -y "${DEB_FILE}"
+          sudo apt-get install -y "./${DEB_FILE}"
           test "$(dpkg-query -W -f='${Version}' clipcraft)" = "${DEB_VERSION}"
           test "$(cat "${HOME}/.local/share/clipcraft/upgrade-sentinel")" = preserve-me
           desktop-file-validate /usr/share/applications/clipcraft.desktop
