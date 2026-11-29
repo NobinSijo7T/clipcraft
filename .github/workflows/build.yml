@@ -434,50 +434,116 @@ jobs:
               "${RUN_ID}" "${SERVER_URL}" "${REPOSITORY}" "${RUN_ID}"
           } > release-assets/release_notes.md
 
+      - name: Install release signing tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm createrepo-c apt-utils dpkg-dev gnupg
+
       - name: Sign packages, checksums, and repository metadata
         env:
           PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+          PACKAGE_SIGNING_KEY_PASSPHRASE: ${{ secrets.PACKAGE_SIGNING_KEY_PASSPHRASE }}
           PACKAGE_SIGNING_KEY_ID: ${{ vars.PACKAGE_SIGNING_KEY_ID }}
           PACKAGE_REPO_BASE_URL: ${{ vars.PACKAGE_REPO_BASE_URL }}
         run: |
           set -euo pipefail
           : "${PACKAGE_SIGNING_KEY:?Configure the protected stable-release PACKAGE_SIGNING_KEY secret}"
+          : "${PACKAGE_SIGNING_KEY_PASSPHRASE:?Configure the protected stable-release PACKAGE_SIGNING_KEY_PASSPHRASE secret}"
           : "${PACKAGE_SIGNING_KEY_ID:?Configure the protected stable-release PACKAGE_SIGNING_KEY_ID variable}"
           : "${PACKAGE_REPO_BASE_URL:?Configure PACKAGE_REPO_BASE_URL after enabling HTTPS GitHub Pages}"
           if ! [[ "${PACKAGE_SIGNING_KEY_ID}" =~ ^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$ ]]; then
             echo "::error::PACKAGE_SIGNING_KEY_ID must be the full signing-key fingerprint."
             exit 1
           fi
-          export GNUPGHOME="${RUNNER_TEMP}/clipcraft-signing-keyring"
-          install -d -m 700 "${GNUPGHOME}"
-          trap 'rm -rf "${GNUPGHOME}"' EXIT
-          printf '%s\n' "${PACKAGE_SIGNING_KEY}" | gpg --batch --import
-          gpg --batch --list-secret-keys "${PACKAGE_SIGNING_KEY_ID}" >/dev/null
 
-          sudo apt-get update
-          sudo apt-get install -y rpm createrepo-c apt-utils dpkg-dev gnupg
+          GPG_PASSPHRASE_FILE=""
+          GNUPGHOME=""
+          SIGNING_TEST_DIR=""
+          cleanup_signing_material() {
+            local exit_code=$?
+            trap - EXIT
+            local cleanup_failed=0
+            if [ -n "${GPG_PASSPHRASE_FILE:-}" ]; then
+              rm -f -- "${GPG_PASSPHRASE_FILE}" || cleanup_failed=1
+            fi
+            if [ -n "${GNUPGHOME:-}" ]; then
+              rm -rf -- "${GNUPGHOME}" || cleanup_failed=1
+            fi
+            if [ -n "${SIGNING_TEST_DIR:-}" ]; then
+              rm -rf -- "${SIGNING_TEST_DIR}" || cleanup_failed=1
+            fi
+            if [ "${cleanup_failed}" -ne 0 ]; then
+              echo "::error::Could not remove temporary signing material."
+              exit_code=1
+            fi
+            exit "${exit_code}"
+          }
+          trap cleanup_signing_material EXIT
+          trap 'exit 129' HUP
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          umask 077
+          GPG_PASSPHRASE_FILE="$(mktemp "${RUNNER_TEMP}/clipcraft-gpg-passphrase.XXXXXX")"
+          chmod 600 "${GPG_PASSPHRASE_FILE}"
+          GNUPGHOME="$(mktemp -d "${RUNNER_TEMP}/clipcraft-gnupg.XXXXXX")"
+          SIGNING_TEST_DIR="$(mktemp -d "${RUNNER_TEMP}/clipcraft-signing-test.XXXXXX")"
+          chmod 700 "${GNUPGHOME}" "${SIGNING_TEST_DIR}"
+          export GNUPGHOME GPG_PASSPHRASE_FILE
+          printf '%s' "${PACKAGE_SIGNING_KEY_PASSPHRASE}" > "${GPG_PASSPHRASE_FILE}"
+          unset PACKAGE_SIGNING_KEY_PASSPHRASE
+          printf '%s\n' "${PACKAGE_SIGNING_KEY}" | gpg --homedir "${GNUPGHOME}" --batch --import
+          unset PACKAGE_SIGNING_KEY
+          umask 022
+
+          source packaging/gpg-signing.sh
+          EXPECTED_FINGERPRINT="$(printf '%s' "${PACKAGE_SIGNING_KEY_ID}" | tr '[:lower:]' '[:upper:]')"
+          ACTUAL_FINGERPRINT="$(gpg --homedir "${GNUPGHOME}" --batch --with-colons \
+            --fingerprint --list-secret-keys "${PACKAGE_SIGNING_KEY_ID}" |
+            awk -F: '$1 == "fpr" { print $10; exit }')"
+          if [ "${ACTUAL_FINGERPRINT}" != "${EXPECTED_FINGERPRINT}" ]; then
+            echo "::error::The imported signing key does not match PACKAGE_SIGNING_KEY_ID."
+            exit 1
+          fi
+
+          SIGNING_TEST_DATA="${SIGNING_TEST_DIR}/detached-signature-test.txt"
+          SIGNING_TEST_SIGNATURE="${SIGNING_TEST_DATA}.asc"
+          SIGNING_PUBLIC_KEY="${SIGNING_TEST_DIR}/clipcraft-signing-key.gpg"
+          printf 'ClipCraft signing validation\n' > "${SIGNING_TEST_DATA}"
+          gpg --homedir "${GNUPGHOME}" --batch --export "${PACKAGE_SIGNING_KEY_ID}" \
+            > "${SIGNING_PUBLIC_KEY}"
+          test -s "${SIGNING_PUBLIC_KEY}"
+          gpg_sign --local-user "${PACKAGE_SIGNING_KEY_ID}" --armor --detach-sign \
+            --output "${SIGNING_TEST_SIGNATURE}" "${SIGNING_TEST_DATA}"
+          gpgv --keyring "${SIGNING_PUBLIC_KEY}" \
+            "${SIGNING_TEST_SIGNATURE}" "${SIGNING_TEST_DATA}"
+
           RPM_FILE="$(find release-assets -maxdepth 1 -type f -name '*.rpm' -print -quit)"
           test -s "${RPM_FILE}"
-          rpmsign --addsign \
-            --define "_gpg_name ${PACKAGE_SIGNING_KEY_ID}" \
-            --define "_gpg_path ${GNUPGHOME}" \
-            "${RPM_FILE}"
+          rpm --import "${SIGNING_PUBLIC_KEY}"
+          TEST_RPM="${SIGNING_TEST_DIR}/clipcraft-rpm-signing-test.rpm"
+          cp "${RPM_FILE}" "${TEST_RPM}"
+          bash packaging/sign-rpm.sh "${TEST_RPM}"
+          rpmkeys --checksig --verbose "${TEST_RPM}"
+          bash packaging/sign-rpm.sh "${RPM_FILE}"
+          rpmkeys --checksig --verbose "${RPM_FILE}"
 
           (cd release-assets && sha256sum ./*.rpm ./*.deb > SHA256SUMS)
-          gpg --batch --yes --local-user "${PACKAGE_SIGNING_KEY_ID}" \
-            --armor --detach-sign \
+          gpg_sign --local-user "${PACKAGE_SIGNING_KEY_ID}" --armor --detach-sign \
             --output release-assets/SHA256SUMS.asc \
             release-assets/SHA256SUMS
+          gpgv --keyring "${SIGNING_PUBLIC_KEY}" \
+            release-assets/SHA256SUMS.asc release-assets/SHA256SUMS
 
           mkdir repo-site
           bash packaging/build-repositories.sh \
             "$(find release-assets -maxdepth 1 -type f -name '*.rpm' -print -quit)" \
             "$(find release-assets -maxdepth 1 -type f -name '*.deb' -print -quit)" \
-            repo-site
+            repo-site \
+            "${GPG_PASSPHRASE_FILE}"
           cp repo-site/keys/clipcraft-signing-key.asc release-assets/
           cp release-assets/SHA256SUMS release-assets/SHA256SUMS.asc \
             release-assets/clipcraft-sbom.cdx.json release-assets/release_notes.md repo-site/
-          gpg --batch --yes --verify release-assets/SHA256SUMS.asc release-assets/SHA256SUMS
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -504,6 +570,42 @@ jobs:
             release-assets/clipcraft-signing-key.asc
             release-assets/clipcraft-sbom.cdx.json
             release-assets/release_notes.md
+
+      - name: Verify required draft release assets
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const tag = context.ref.replace("refs/tags/", "");
+            const { data: release } = await github.rest.repos.getReleaseByTag({
+              ...context.repo,
+              tag,
+            });
+            const assets = await github.paginate(
+              github.rest.repos.listReleaseAssets,
+              { ...context.repo, release_id: release.id },
+            );
+            const names = new Set(assets.map((asset) => asset.name));
+            const required = [
+              "SHA256SUMS",
+              "SHA256SUMS.asc",
+              "clipcraft-signing-key.asc",
+              "clipcraft-sbom.cdx.json",
+              "release_notes.md",
+            ];
+            const missing = required.filter((name) => !names.has(name));
+            if (![...names].some((name) => name.endsWith(".rpm"))) {
+              missing.push("an RPM package");
+            }
+            if (![...names].some((name) => name.endsWith(".deb"))) {
+              missing.push("a DEB package");
+            }
+            if (!release.draft || missing.length > 0) {
+              core.setFailed(
+                `Draft release asset verification failed: ${
+                  !release.draft ? "release is not a draft; " : ""
+                }${missing.length ? `missing ${missing.join(", ")}` : ""}`,
+              );
+            }
 
       - name: Deploy signed repositories to GitHub Pages
         id: deployment
@@ -536,27 +638,13 @@ jobs:
               prerelease: false,
             });
 
-      - name: Verify published release assets
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const tag = context.ref.replace("refs/tags/", "");
-            const { data: release } = await github.rest.repos.getReleaseByTag({
-              ...context.repo,
-              tag,
-            });
-            const assets = await github.paginate(
-              github.rest.repos.listReleaseAssets,
-              { ...context.repo, release_id: release.id },
-            );
-            const names = new Set(assets.map((asset) => asset.name));
-            const required = ["SHA256SUMS", "SHA256SUMS.asc", "clipcraft-signing-key.asc", "clipcraft-sbom.cdx.json", "release_notes.md"];
-            if (release.draft || !release.published_at ||
-                ![...names].some((name) => name.endsWith(".rpm")) ||
-                ![...names].some((name) => name.endsWith(".deb")) ||
-                required.some((name) => !names.has(name))) {
-              core.setFailed("Stable release verification failed.");
-            }
+      - name: Verify public release accessibility
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            --retry 5 --retry-delay 2 --retry-connrefused \
+            --output /dev/null \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
 
       - name: Keep only the latest three stable releases
         uses: actions/github-script@v7

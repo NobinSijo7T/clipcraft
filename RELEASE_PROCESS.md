@@ -9,14 +9,15 @@ Every successful `main` build also publishes a rolling, unsigned `main` prerelea
 Before creating a stable release, configure all of the following:
 
 1. Enable GitHub Pages for the repository with GitHub Actions as the publishing source and HTTPS enabled.
-2. Create the protected GitHub Actions environment named `stable-release`. Require maintainer approval for deployments and restrict its deployment branches/tags to approved stable release tags.
-3. Add the environment secret `PACKAGE_SIGNING_KEY` containing the ASCII-armored private key used for RPM packages, APT metadata, and checksums. The current workflow expects a non-interactive signing key; keep it private and do not commit it.
-4. Add the environment variable `PACKAGE_SIGNING_KEY_ID` containing the key's full 40- or 64-character hexadecimal fingerprint. The workflow publishes this fingerprint in release notes for key verification.
-5. Add the environment variable `PACKAGE_REPO_BASE_URL` containing the exact HTTPS GitHub Pages URL. The workflow compares it with the deployed Pages URL and fails before publishing the stable release if they differ.
-6. Configure repository rules to protect `main` and restrict creation or update of `v*` tags to authorized maintainers. Require the validation, package-build, upgrade-test, and release-tag checks before accepting a stable release.
-7. Verify that GitHub Actions has permission to upload Pages artifacts and deploy Pages. The workflow requests `contents: write`, `pages: write`, and `id-token: write` only for the protected release job.
+2. Create the protected GitHub Actions environment named `stable-release`. Require maintainer approval for deployments and restrict its deployment branches/tags to approved stable release tags. Signing secrets are referenced only by this tag-gated job, not by pull-request workflows.
+3. Add the environment secret `PACKAGE_SIGNING_KEY` containing the ASCII-armored, passphrase-protected private key used for RPM packages, APT metadata, and checksums. Keep it private and do not commit it.
+4. Add the environment secret `PACKAGE_SIGNING_KEY_PASSPHRASE` containing that dedicated key's passphrase. The workflow writes it to a mode-0600 file under `RUNNER_TEMP`, uses loopback pinentry for signing, and removes the file and temporary keyring on exit.
+5. Add the environment variable `PACKAGE_SIGNING_KEY_ID` containing the key's full 40- or 64-character hexadecimal fingerprint. The workflow verifies it against the imported key and publishes this fingerprint in release notes.
+6. Add the environment variable `PACKAGE_REPO_BASE_URL` containing the exact HTTPS GitHub Pages URL. The workflow compares it with the deployed Pages URL and fails before publishing the stable release if they differ.
+7. Configure repository rules to protect `main` and restrict creation or update of `v*` tags to authorized maintainers. Require the validation, package-build, upgrade-test, and release-tag checks before accepting a stable release.
+8. Verify that GitHub Actions has permission to upload Pages artifacts and deploy Pages. The workflow requests `contents: write`, `pages: write`, and `id-token: write` only for the protected release job.
 
-Signing credentials, the actual Pages URL, environment protection, and tag rules are repository-owner configuration; they cannot be supplied by code in this repository. Do not create a release until each item has been verified.
+Signing credentials, the actual Pages URL, environment protection, and tag rules are repository-owner configuration; they cannot be supplied by code in this repository. The protected release job validates detached signing, RPM signing, APT metadata signatures, key fingerprint, and generated signature verification before deployment. Do not create a release until each item has been configured and verified.
 
 ## Release checklist
 

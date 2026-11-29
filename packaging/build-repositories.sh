@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 3 ]; then
-    echo "Usage: $0 RPM_FILE DEB_FILE OUTPUT_DIR" >&2
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/gpg-signing.sh"
+
+if [ "$#" -ne 4 ]; then
+    echo "Usage: $0 RPM_FILE DEB_FILE OUTPUT_DIR PASSPHRASE_FILE" >&2
     exit 2
 fi
 
 RPM_FILE="$(realpath "$1")"
 DEB_FILE="$(realpath "$2")"
 OUTPUT_DIR="$(realpath -m "$3")"
+GPG_PASSPHRASE_FILE="$(realpath "$4")"
 REPO_URL="${PACKAGE_REPO_BASE_URL:-}"
 SIGNING_KEY_ID="${PACKAGE_SIGNING_KEY_ID:-}"
+RUNNER_TEMP_DIR="$(realpath "${RUNNER_TEMP:?RUNNER_TEMP must contain the temporary signing directory}")"
 
 if [ ! -s "${RPM_FILE}" ] || [ ! -s "${DEB_FILE}" ]; then
     echo "ERROR: both package files must exist and be non-empty" >&2
@@ -24,6 +29,21 @@ if [ -z "${SIGNING_KEY_ID}" ] || ! [[ "${SIGNING_KEY_ID}" =~ ^([A-Fa-f0-9]{40}|[
     echo "ERROR: PACKAGE_SIGNING_KEY_ID must be the full GPG key fingerprint" >&2
     exit 1
 fi
+case "${GPG_PASSPHRASE_FILE}" in
+    "${RUNNER_TEMP_DIR}"/*) ;;
+    *)
+        echo "ERROR: the passphrase file must be stored under RUNNER_TEMP" >&2
+        exit 1
+        ;;
+esac
+if [ ! -s "${GPG_PASSPHRASE_FILE}" ] || [ "$(stat -c '%a' "${GPG_PASSPHRASE_FILE}")" != "600" ]; then
+    echo "ERROR: the passphrase file must exist with owner-only permissions (0600)" >&2
+    exit 1
+fi
+if [ -z "${GNUPGHOME:-}" ] || [ "$(stat -c '%a' "${GNUPGHOME}")" != "700" ]; then
+    echo "ERROR: GNUPGHOME must be a temporary keyring with owner-only permissions (0700)" >&2
+    exit 1
+fi
 if [ -n "$(find "${OUTPUT_DIR}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true)" ]; then
     echo "ERROR: output directory must be empty" >&2
     exit 1
@@ -35,7 +55,7 @@ if [ "${DEB_ARCH}" != "amd64" ]; then
     echo "ERROR: the APT repository currently supports amd64 packages only" >&2
     exit 1
 fi
-if ! gpg --batch --list-secret-keys "${SIGNING_KEY_ID}" >/dev/null 2>&1; then
+if ! gpg --homedir "${GNUPGHOME}" --batch --list-secret-keys "${SIGNING_KEY_ID}" >/dev/null 2>&1; then
     echo "ERROR: the configured GPG signing key is not available" >&2
     exit 1
 fi
@@ -48,8 +68,8 @@ mkdir -p \
 
 cp "${RPM_FILE}" "${OUTPUT_DIR}/rpm/"
 cp "${DEB_FILE}" "${OUTPUT_DIR}/apt/pool/main/c/clipcraft/"
-gpg --batch --export "${SIGNING_KEY_ID}" > "${OUTPUT_DIR}/keys/clipcraft-signing-key.gpg"
-gpg --batch --armor --export "${SIGNING_KEY_ID}" > "${OUTPUT_DIR}/keys/clipcraft-signing-key.asc"
+gpg --homedir "${GNUPGHOME}" --batch --export "${SIGNING_KEY_ID}" > "${OUTPUT_DIR}/keys/clipcraft-signing-key.gpg"
+gpg --homedir "${GNUPGHOME}" --batch --armor --export "${SIGNING_KEY_ID}" > "${OUTPUT_DIR}/keys/clipcraft-signing-key.asc"
 
 cat > "${OUTPUT_DIR}/clipcraft.repo" <<EOF
 [clipcraft]
@@ -83,8 +103,7 @@ APT::FTPArchive::Release {
 EOF
 
 createrepo_c "${OUTPUT_DIR}/rpm"
-gpg --batch --yes --local-user "${SIGNING_KEY_ID}" \
-    --armor --detach-sign \
+gpg_sign --local-user "${SIGNING_KEY_ID}" --armor --detach-sign \
     --output "${OUTPUT_DIR}/rpm/repodata/repomd.xml.asc" \
     "${OUTPUT_DIR}/rpm/repodata/repomd.xml"
 
@@ -102,14 +121,17 @@ gpgv --keyring "${OUTPUT_DIR}/keys/clipcraft-signing-key.gpg" \
     apt-ftparchive -c apt-ftparchive.conf release dists/stable > dists/stable/Release
 )
 
-gpg --batch --yes --local-user "${SIGNING_KEY_ID}" \
+gpg_sign --local-user "${SIGNING_KEY_ID}" \
     --clearsign --output "${OUTPUT_DIR}/apt/dists/stable/InRelease" \
     "${OUTPUT_DIR}/apt/dists/stable/Release"
-gpg --batch --yes --local-user "${SIGNING_KEY_ID}" \
-    --armor --detach-sign --output "${OUTPUT_DIR}/apt/dists/stable/Release.gpg" \
+gpg_sign --local-user "${SIGNING_KEY_ID}" --armor --detach-sign \
+    --output "${OUTPUT_DIR}/apt/dists/stable/Release.gpg" \
     "${OUTPUT_DIR}/apt/dists/stable/Release"
 gpgv --keyring "${OUTPUT_DIR}/keys/clipcraft-signing-key.gpg" \
     "${OUTPUT_DIR}/apt/dists/stable/InRelease"
+gpgv --keyring "${OUTPUT_DIR}/keys/clipcraft-signing-key.gpg" \
+    "${OUTPUT_DIR}/apt/dists/stable/Release.gpg" \
+    "${OUTPUT_DIR}/apt/dists/stable/Release"
 
 cat > "${OUTPUT_DIR}/index.html" <<EOF
 <!doctype html>
