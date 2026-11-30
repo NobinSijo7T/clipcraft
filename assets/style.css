@@ -1920,6 +1920,15 @@ textarea:focus-visible,
   gap: 8px;
 }
 
+.popup-drag-handle {
+  cursor: grab;
+  user-select: none;
+}
+
+.popup-drag-handle:active {
+  cursor: grabbing;
+}
+
 .popup-title {
   font-family: var(--font-display);
   font-size: 27px;

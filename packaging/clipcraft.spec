@@ -1,5 +1,5 @@
 Name:           clipcraft
-Version:        %{?pkg_version}%{!?pkg_version:1.0.0}
+Version:        %{?pkg_version}%{!?pkg_version:1.0.1}
 Release:        %{?pkg_release}%{!?pkg_release:1}%{?dist}
 Summary:        Rust-based Linux clipboard manager
 
@@ -71,5 +71,9 @@ install -Dm644 THIRD_PARTY_NOTICES.md %{buildroot}%{_datadir}/doc/clipcraft/THIR
 %{_datadir}/doc/clipcraft/THIRD_PARTY_NOTICES.md
 
 %changelog
+* Mon Nov 30 2026 ClipCraft Contributors - 1.0.1-1
+- Fix Quick Paste selection, keyboard navigation, and window dragging
+- Add support and security issue intake documentation
+
 * Sat Nov 28 2026 ClipCraft Contributors - 1.0.0-1
 - Initial Fedora RPM release of ClipCraft

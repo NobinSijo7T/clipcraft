@@ -800,33 +800,7 @@ impl AppService {
     }
 
     pub fn restore_to_clipboard(&self, id: i64) -> Result<(), String> {
-        let entry = self
-            .db
-            .get_entry(id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "Entry not found".to_string())?;
-
-        let payload = if let Some(img) = &entry.image {
-            let bytes = self
-                .db
-                .image_store()
-                .read_original(&img.original_path)
-                .map_err(|e| e.to_string())?;
-            ClipboardPayload::Image {
-                bytes,
-                mime: img.mime_type.clone(),
-            }
-        } else if entry.content_type == ContentType::File {
-            ClipboardPayload::Files {
-                uris: entry.text_content.clone().unwrap_or_default(),
-                mime: entry.mime_type.clone(),
-            }
-        } else {
-            ClipboardPayload::Text {
-                text: entry.text_content.clone().unwrap_or_default(),
-                mime: entry.mime_type.clone(),
-            }
-        };
+        let payload = self.clipboard_payload_for_entry(id)?;
 
         let hash = payload.content_hash();
         *self.last_hash.lock().unwrap() = Some(hash.clone());
@@ -837,6 +811,76 @@ impl AppService {
         } else {
             self.adapter.write(&payload).map_err(|e| e.to_string())?;
         }
+        self.record_clipboard_restore(id);
+
+        Ok(())
+    }
+
+    pub fn restore_to_clipboard_with_callback(
+        &self,
+        id: i64,
+        on_complete: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        let payload = match self.clipboard_payload_for_entry(id) {
+            Ok(payload) => payload,
+            Err(error) => {
+                on_complete(Err(error));
+                return;
+            }
+        };
+
+        let hash = payload.content_hash();
+        *self.last_hash.lock().unwrap() = Some(hash.clone());
+        *self.suppress_next_hash.lock().unwrap() = Some(hash);
+
+        if gtk::is_initialized() {
+            let service = self.clone();
+            Self::write_payload_gtk_with_callback(payload, move |result| {
+                if result.is_ok() {
+                    service.record_clipboard_restore(id);
+                }
+                on_complete(result);
+            });
+        } else {
+            let result = self.adapter.write(&payload).map_err(|e| e.to_string());
+            if result.is_ok() {
+                self.record_clipboard_restore(id);
+            }
+            on_complete(result);
+        }
+    }
+
+    fn clipboard_payload_for_entry(&self, id: i64) -> Result<ClipboardPayload, String> {
+        let entry = self
+            .db
+            .get_entry(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Entry not found".to_string())?;
+
+        if let Some(img) = &entry.image {
+            let bytes = self
+                .db
+                .image_store()
+                .read_original(&img.original_path)
+                .map_err(|e| e.to_string())?;
+            Ok(ClipboardPayload::Image {
+                bytes,
+                mime: img.mime_type.clone(),
+            })
+        } else if entry.content_type == ContentType::File {
+            Ok(ClipboardPayload::Files {
+                uris: entry.text_content.clone().unwrap_or_default(),
+                mime: entry.mime_type.clone(),
+            })
+        } else {
+            Ok(ClipboardPayload::Text {
+                text: entry.text_content.clone().unwrap_or_default(),
+                mime: entry.mime_type.clone(),
+            })
+        }
+    }
+
+    fn record_clipboard_restore(&self, id: i64) {
         let _ = self.db.increment_access_count(id);
         self.bump_revision();
 
@@ -844,7 +888,6 @@ impl AppService {
         if settings.show_notifications {
             notifications::send_notification("ClipCraft", "Copied entry to clipboard");
         }
-        Ok(())
     }
 
     pub fn copy_raw_text(&self, text: &str) -> Result<(), String> {
@@ -864,44 +907,58 @@ impl AppService {
     }
 
     fn write_payload_gtk(payload: ClipboardPayload) {
-        gtk::glib::idle_add_once(move || {
-            let cb = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
-            match payload {
-                ClipboardPayload::Text { text, .. } => {
-                    cb.set_text(&text);
-                    cb.store();
-                }
-                ClipboardPayload::Files { uris, .. } => {
-                    let uris: Vec<String> = uris
-                        .lines()
-                        .map(str::trim)
-                        .filter(|uri| !uri.is_empty() && !uri.starts_with('#'))
-                        .map(str::to_string)
-                        .collect();
-                    let targets = [gtk::TargetEntry::new(
-                        "text/uri-list",
-                        gtk::TargetFlags::OTHER_APP,
-                        0,
-                    )];
-                    if !cb.set_with_data(&targets, move |_, selection_data, _| {
-                        let uris: Vec<&str> = uris.iter().map(String::as_str).collect();
-                        selection_data.set_uris(&uris);
-                    }) {
-                        warn!("Failed to set file URIs on the GTK clipboard");
-                        return;
-                    }
-                    cb.store();
-                }
-                ClipboardPayload::Image { bytes, .. } => {
-                    if let Ok(pixbuf) =
-                        gdk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(bytes))
-                    {
-                        cb.set_image(&pixbuf);
-                        cb.store();
-                    }
-                }
+        Self::write_payload_gtk_with_callback(payload, |result| {
+            if let Err(error) = result {
+                warn!("Failed to set clipboard payload: {error}");
             }
         });
+    }
+
+    fn write_payload_gtk_with_callback(
+        payload: ClipboardPayload,
+        on_complete: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        gtk::glib::idle_add_once(move || {
+            let result = Self::set_payload_gtk(payload);
+            on_complete(result);
+        });
+    }
+
+    fn set_payload_gtk(payload: ClipboardPayload) -> Result<(), String> {
+        let cb = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+        match payload {
+            ClipboardPayload::Text { text, .. } => {
+                cb.set_text(&text);
+                cb.store();
+            }
+            ClipboardPayload::Files { uris, .. } => {
+                let uris: Vec<String> = uris
+                    .lines()
+                    .map(str::trim)
+                    .filter(|uri| !uri.is_empty() && !uri.starts_with('#'))
+                    .map(str::to_string)
+                    .collect();
+                let targets = [gtk::TargetEntry::new(
+                    "text/uri-list",
+                    gtk::TargetFlags::OTHER_APP,
+                    0,
+                )];
+                if !cb.set_with_data(&targets, move |_, selection_data, _| {
+                    let uris: Vec<&str> = uris.iter().map(String::as_str).collect();
+                    selection_data.set_uris(&uris);
+                }) {
+                    return Err("Failed to set file URIs on the GTK clipboard".to_string());
+                }
+                cb.store();
+            }
+            ClipboardPayload::Image { bytes, .. } => {
+                let pixbuf = gdk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(bytes))
+                    .map_err(|error| error.to_string())?;
+                cb.set_image(&pixbuf);
+                cb.store();
+            }
+        }
+        Ok(())
     }
 
     pub fn update_entry_text(&self, id: i64, new_text: &str) -> Result<(), String> {
@@ -1808,6 +1865,47 @@ mod tests {
         });
         let svc = AppService::new_for_test(db, dir.clone(), adapter);
         (svc, written, dir)
+    }
+
+    #[test]
+    fn restore_to_clipboard_with_callback_writes_requested_entry() {
+        let (svc, written, dir) = test_service(false);
+        svc.db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "first entry",
+                "text/plain",
+                None,
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap();
+        let requested_id = svc
+            .db
+            .insert_text_entry_with_options(
+                ContentType::Text,
+                "selected entry",
+                "text/plain",
+                None,
+                DuplicateHandling::KeepBoth,
+                false,
+                1,
+            )
+            .unwrap()
+            .unwrap();
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        svc.restore_to_clipboard_with_callback(requested_id, move |result| {
+            sender.send(result).unwrap();
+        });
+
+        receiver.recv().unwrap().unwrap();
+        assert_eq!(
+            written.lock().unwrap().last().map(String::as_str),
+            Some("selected entry")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
