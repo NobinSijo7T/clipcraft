@@ -51,8 +51,8 @@ pub fn CommandPaletteModal(
             "Ctrl+Shift+M",
         ),
         ("timeline", "Open Clipboard Timeline", "View"),
-        ("kits", "Open Paste Kits", "Sequence"),
-        ("versions", "Open Version History & Diff", "Diff"),
+        ("snippets", "Open Snippets & Sequences", "Library"),
+        ("versions", "Open Version History", "Versions"),
         ("rules", "Open Automation Rules", "Rules"),
         ("settings", "Open Settings & Privacy", "Prefs"),
     ];
@@ -79,7 +79,7 @@ pub fn CommandPaletteModal(
     }
 
     for kit in &kits {
-        let label = format!("Paste Kit: {}", kit.name);
+        let label = format!("Sequence: {}", kit.name);
         if q_lower.is_empty() || label.to_lowercase().contains(&q_lower) {
             items.push((
                 label,
@@ -132,6 +132,8 @@ pub fn CommandPaletteModal(
             onclick: move |_| on_close.call(()),
             div {
                 class: "modal-panel",
+                role: "dialog",
+                "aria-modal": "true",
                 style: "max-width: 580px;",
                 onclick: move |ev| ev.stop_propagation(),
                 onkeydown: move |ev| {
@@ -165,7 +167,7 @@ pub fn CommandPaletteModal(
                         style: "font-size: 15px;",
                         r#type: "text",
                         autofocus: true,
-                        placeholder: "Type a command, workspace, Paste Kit, or clip...",
+                        placeholder: "Type a command, workspace, snippet, or clip...",
                         value: "{query}",
                         onmounted: move |ev| async move {
                             let _ = ev.set_focus(true).await;

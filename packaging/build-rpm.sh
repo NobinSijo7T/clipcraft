@@ -30,7 +30,11 @@ rpmbuild \
     --define "pkg_release ${PKG_RELEASE}" \
     -bb "${ROOT_DIR}/packaging/clipcraft.spec"
 
-BUILT_RPM="$(find "${RPMBUILD_DIR}/RPMS" -name "${NAME}-${VERSION}-*.rpm" | head -n 1)"
+BUILT_RPM="$(find "${RPMBUILD_DIR}/RPMS" -name "${NAME}-${VERSION}-${PKG_RELEASE}.*.rpm" -print -quit)"
+if [ -z "${BUILT_RPM}" ]; then
+    echo "ERROR: rpmbuild did not produce the expected release ${PKG_RELEASE}" >&2
+    exit 1
+fi
 RPM_FILENAME="$(basename "${BUILT_RPM}")"
 cp -f "${BUILT_RPM}" "${ROOT_DIR}/dist/${RPM_FILENAME}"
 echo "Built RPM: ${ROOT_DIR}/dist/${RPM_FILENAME}"

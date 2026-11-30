@@ -17,6 +17,7 @@ pub type RuleCreatePayload = (
 pub fn RulesView(
     rules: Vec<AutomationRule>,
     workspaces: Vec<Workspace>,
+    active_workspace_id: i64,
     last_rule_match: Option<String>,
     on_create_rule: EventHandler<RuleCreatePayload>,
     on_toggle_rule: EventHandler<(i64, bool)>,
@@ -31,13 +32,14 @@ pub fn RulesView(
     let mut act_kind = use_signal(|| RuleActionKind::Pin);
     let mut act_val = use_signal(String::new);
     let mut test_sample = use_signal(String::new);
+    let mut create_error = use_signal(|| Option::<String>::None);
 
     let sample = test_sample.read().clone();
     let sample_outcome = if sample.trim().is_empty() {
         None
     } else {
         let ct = detect_text_type(&sample, "text/plain;charset=utf-8");
-        Some(evaluate_rules(&rules, &sample, ct, 1))
+        Some(evaluate_rules(&rules, &sample, ct, active_workspace_id))
     };
 
     rsx! {
@@ -63,6 +65,9 @@ pub fn RulesView(
 
             div { class: "settings-card", style: "margin-bottom: 18px;",
                 h3 { "Create Automation Rule" }
+                p { class: "setting-desc",
+                    "Rules apply to new clips after you add them. The sample tester only previews matches; it does not modify clipboard history."
+                }
                 div { style: "display: flex; gap: 8px; flex-wrap: wrap;",
                     input {
                         class: "text-input",
@@ -98,7 +103,7 @@ pub fn RulesView(
                         option { value: "regex", "Regex" }
                         option { value: "url_domain", "URL Domain" }
                         option { value: "min_length", "Min Length" }
-                        option { value: "content_type", "Content Type (text|url|file)" }
+                        option { value: "content_type", "Content Type (text|url|file|image)" }
                     }
                     input {
                         class: "text-input",
@@ -111,36 +116,80 @@ pub fn RulesView(
                     span { class: "setting-desc", "Then:" }
                     select {
                         class: "select-pill",
-                        onchange: move |e| act_kind.set(RuleActionKind::from_str(&e.value())),
+                        onchange: move |e| {
+                            act_kind.set(RuleActionKind::from_str(&e.value()));
+                            act_val.set(String::new());
+                            create_error.set(None);
+                        },
                         option { value: "pin", "Pin Entry" }
                         option { value: "add_tag", "Add Tag" }
-                        option { value: "assign_workspace", "Assign Workspace ID" }
+                        option { value: "assign_workspace", "Move to Workspace" }
                         option { value: "mark_sensitive", "Mark Sensitive" }
                         option { value: "trim_whitespace", "Trim Whitespace" }
                         option { value: "strip_tracking", "Strip URL Tracking" }
                         option { value: "ignore", "Ignore Clip" }
                     }
-                    input {
-                        class: "text-input",
-                        style: "width: 150px;",
-                        r#type: "text",
-                        placeholder: "Action value (tag / ws id)...",
-                        value: "{act_val}",
-                        oninput: move |e| act_val.set(e.value()),
+                    if *act_kind.read() == RuleActionKind::AddTag {
+                        input {
+                            class: "text-input",
+                            style: "width: 150px;",
+                            r#type: "text",
+                            placeholder: "Tag name",
+                            value: "{act_val}",
+                            oninput: move |e| act_val.set(e.value()),
+                        }
+                    } else if *act_kind.read() == RuleActionKind::AssignWorkspace {
+                        select {
+                            class: "select-pill",
+                            value: "{act_val}",
+                            onchange: move |e| act_val.set(e.value()),
+                            option { value: "", "Move to workspace…" }
+                            for ws in &workspaces {
+                                option { value: "{ws.id}", "{ws.name}" }
+                            }
+                        }
                     }
                     button {
                         class: "btn btn-primary",
                         onclick: move |_| {
                             let n = name.read().trim().to_string();
                             let cv = cond_val.read().trim().to_string();
-                            if n.is_empty() || cv.is_empty() {
+                            if n.is_empty() {
+                                create_error.set(Some("Enter a name for this rule.".to_string()));
                                 return;
                             }
-                            let prio = priority.read().trim().parse::<i32>().unwrap_or(50);
-                            let ws_id = scope_ws.read().trim().parse::<i64>().ok();
+                            if cv.is_empty() {
+                                create_error.set(Some("Enter a condition value.".to_string()));
+                                return;
+                            }
                             let ck = *cond_kind.read();
+                            if ck == RuleConditionKind::Regex && regex::Regex::new(&cv).is_err() {
+                                create_error.set(Some("Enter a valid regular expression.".to_string()));
+                                return;
+                            }
                             let ak = *act_kind.read();
                             let av = act_val.read().trim().to_string();
+                            if ak == RuleActionKind::AddTag && av.is_empty() {
+                                create_error.set(Some("Enter the tag to add.".to_string()));
+                                return;
+                            }
+                            if ak == RuleActionKind::AssignWorkspace
+                                && !workspaces.iter().any(|workspace| {
+                                    Some(workspace.id) == av.parse::<i64>().ok()
+                                })
+                            {
+                                create_error.set(Some("Choose a destination workspace.".to_string()));
+                                return;
+                            }
+                            let prio = match priority.read().trim().parse::<i32>() {
+                                Ok(priority) => priority,
+                                Err(_) => {
+                                    create_error.set(Some("Priority must be a whole number.".to_string()));
+                                    return;
+                                }
+                            };
+                            let ws_id = scope_ws.read().trim().parse::<i64>().ok();
+                            create_error.set(None);
                             on_create_rule.call((n, prio, ws_id, ck, cv, ak, av));
                             name.set(String::new());
                             cond_val.set(String::new());
@@ -148,6 +197,9 @@ pub fn RulesView(
                         },
                         "Add Rule"
                     }
+                }
+                if let Some(error) = create_error.read().as_deref() {
+                    p { class: "update-error", "{error}" }
                 }
             }
 

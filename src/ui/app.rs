@@ -8,7 +8,6 @@ use crate::ui::command_palette::CommandPaletteModal;
 use crate::ui::dashboard::Dashboard;
 use crate::ui::onboarding::OnboardingFlow;
 use crate::ui::paste_guard_modal::PasteGuardModal;
-use crate::ui::paste_kits::PasteKitsView;
 use crate::ui::preview_modal::PreviewModal;
 use crate::ui::rules::{RuleCreatePayload, RulesView};
 use crate::ui::search_bar::SearchBar;
@@ -25,6 +24,42 @@ use std::time::Duration;
 
 fn quit_app() {
     std::process::exit(0);
+}
+
+fn start_update_check(
+    service: AppService,
+    automatic: bool,
+    mut checking: Signal<bool>,
+    mut error_message: Signal<Option<String>>,
+) {
+    if *checking.read() {
+        return;
+    }
+    checking.set(true);
+    error_message.set(None);
+
+    spawn(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            if automatic {
+                service.check_for_updates_automatically()
+            } else {
+                service.check_for_updates_manually()
+            }
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+        checking.set(false);
+
+        if automatic {
+            if let Err(error) = result {
+                tracing::warn!("Automatic update check failed: {error}");
+                error_message.set(Some(format!("Automatic update check failed: {error}")));
+            }
+        } else if let Err(error) = result {
+            error_message.set(Some(error));
+        }
+    });
 }
 
 fn sync_gtk_clipboard(service: AppService) {
@@ -77,32 +112,41 @@ pub fn ClipCraftUi() -> Element {
     let mut page_limit = use_signal(|| 25usize);
     let mut selected_card_idx = use_signal(|| Option::<usize>::None);
     let mut preview_entry = use_signal(|| Option::<ClipboardEntry>::None);
-    let mut similar_candidates = use_signal(Vec::<(ClipboardEntry, f32)>::new);
+    let mut pending_version_entry_id = use_signal(|| Option::<i64>::None);
     let mut palette_open = use_signal(|| false);
     let mut sidebar_collapsed = use_signal(|| false);
     let mut replay_onboarding = use_signal(|| false);
     let mut guard_prompt = use_signal(|| Option::<(i64, PasteGuardAssessment, String)>::None);
+    let mut startup_update_check_started = use_signal(|| false);
+    let update_checking = use_signal(|| false);
+    let update_check_error = use_signal(|| Option::<String>::None);
+    let mut smart_search = use_signal(|| false);
+    let mut smart_results = use_signal(|| Option::<Vec<ClipboardEntry>>::None);
+    let smart_loading = use_signal(|| false);
+    let mut smart_error = use_signal(|| Option::<String>::None);
+    let smart_generation = use_hook(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
+    let semantic_job_busy =
+        use_hook(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
 
     // Lazy-loaded view selections
     let mut selected_kit_id = use_signal(|| Option::<i64>::None);
-    let mut kit_step = use_signal(|| 0usize);
-    let mut kit_running = use_signal(|| false);
-    let mut kit_paused = use_signal(|| false);
     let mut selected_version_group = use_signal(|| Option::<i64>::None);
 
     let mut toast_msg = use_signal(|| Option::<String>::None);
+    let mut toast_seq = use_signal(|| 0u64);
     let mut revision_tick = use_signal(|| service.revision());
 
-    // Background revision watcher + event-driven GTK clipboard listener
+    // Event-driven GTK clipboard listener + Notify-driven UI refresh (5s external fallback)
     let svc_poll = service.clone();
     use_effect(move || {
         crate::ui::configure_gtk_window_controls();
         attach_gtk_clipboard_listener(svc_poll.clone());
         sync_gtk_clipboard(svc_poll.clone());
         let svc = svc_poll.clone();
+        let notify = svc.revision_notifier();
         spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), notify.notified()).await;
                 let rev = svc.revision();
                 if rev != *revision_tick.read() {
                     revision_tick.set(rev);
@@ -125,6 +169,35 @@ pub fn ClipCraftUi() -> Element {
     let _rev = *revision_tick.read();
     let current_section = *active_section.read();
     let settings = service.get_settings();
+    let auto_update_checks_enabled = settings.automatic_update_checks_enabled;
+    let update_banner = settings
+        .update_latest_version
+        .as_deref()
+        .filter(|latest| {
+            crate::system::update::is_newer_version(env!("CARGO_PKG_VERSION"), latest)
+                .unwrap_or(false)
+        })
+        .filter(|latest| settings.update_dismissed_version.as_deref() != Some(*latest))
+        .map(str::to_string);
+    let svc_startup_update_check = service.clone();
+    use_effect(move || {
+        if auto_update_checks_enabled && !*startup_update_check_started.read() {
+            startup_update_check_started.set(true);
+            start_update_check(
+                svc_startup_update_check.clone(),
+                true,
+                update_checking,
+                update_check_error,
+            );
+        }
+    });
+
+    let gtk_theme = settings.theme;
+    let gtk_revision_tick = revision_tick;
+    use_effect(move || {
+        let _ = *gtk_revision_tick.read();
+        crate::ui::configure_gtk_theme(gtk_theme);
+    });
     let active_ws_id = settings.active_workspace_id;
     let stats = service.get_stats();
     let all_workspaces = service.list_workspaces(true);
@@ -151,7 +224,7 @@ pub fn ClipCraftUi() -> Element {
     };
     let folders = service.list_folders();
     let tags = service.list_tags();
-    let snippets = if current_section == NavSection::Snippets || *palette_open.read() {
+    let snippets = if *palette_open.read() {
         service.list_snippets(*selected_folder.read(), None)
     } else {
         Vec::new()
@@ -162,32 +235,21 @@ pub fn ClipCraftUi() -> Element {
         Vec::new()
     };
 
-    let paste_kits = if current_section == NavSection::PasteKits || *palette_open.read() {
+    let paste_kits = if *palette_open.read() {
         service.list_paste_kits(Some(active_ws_id))
-    } else {
-        Vec::new()
-    };
-    let eff_kit_id = selected_kit_id
-        .read()
-        .filter(|id| paste_kits.iter().any(|k| k.id == *id))
-        .or_else(|| paste_kits.first().map(|k| k.id));
-    let selected_kit_items = if current_section == NavSection::PasteKits {
-        eff_kit_id
-            .map(|kid| service.get_paste_kit_items(kid))
-            .unwrap_or_default()
     } else {
         Vec::new()
     };
 
     let version_groups = if current_section == NavSection::Versions {
-        service.list_version_groups(Some(active_ws_id))
+        service.list_version_group_summaries(Some(active_ws_id))
     } else {
         Vec::new()
     };
     let eff_group_id = selected_version_group
         .read()
-        .filter(|id| version_groups.iter().any(|g| g.id == *id))
-        .or_else(|| version_groups.first().map(|g| g.id));
+        .filter(|id| version_groups.iter().any(|g| g.group.id == *id))
+        .or_else(|| version_groups.first().map(|g| g.group.id));
     let version_revisions = if current_section == NavSection::Versions {
         if let Some(gid) = eff_group_id {
             service.query_entries(&SearchQuery {
@@ -234,7 +296,115 @@ pub fn ClipCraftUi() -> Element {
         offset: 0,
     };
 
-    let mut entries = service.query_entries(&query);
+    let mut smart_results_effect = smart_results;
+    let mut smart_loading_effect = smart_loading;
+    let mut smart_error_effect = smart_error;
+    let smart_mode_effect = smart_search;
+    let svc_smart = service.clone();
+    let generation = smart_generation.clone();
+    use_effect(move || {
+        let enabled = *smart_mode_effect.read();
+        let text = debounced_search.read().clone();
+        let _ = *type_filter.read();
+        let _ = *date_filter.read();
+        let _ = *sort_order.read();
+        let _ = *selected_folder.read();
+        let _ = *selected_tag.read();
+        let _ = *active_section.read();
+        let limit_now = *page_limit.read();
+        let _ = *revision_tick.read();
+        let gen = generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        if !enabled {
+            smart_results_effect.set(None);
+            smart_loading_effect.set(false);
+            smart_error_effect.set(None);
+            return;
+        }
+        if text.trim().is_empty() {
+            smart_results_effect.set(None);
+            smart_loading_effect.set(false);
+            smart_error_effect.set(svc_smart.semantic_error());
+            return;
+        }
+        smart_loading_effect.set(true);
+        smart_error_effect.set(None);
+        let filter = active_section
+            .read()
+            .content_filter()
+            .or(*type_filter.read());
+        let q = SearchQuery {
+            text,
+            content_type: filter,
+            date_filter: *date_filter.read(),
+            sort_order: *sort_order.read(),
+            workspace_id: Some(active_ws_id),
+            folder_id: *selected_folder.read(),
+            tag_id: *selected_tag.read(),
+            version_group_id: None,
+            only_pinned: *active_section.read() == NavSection::Pinned,
+            only_favorites: *active_section.read() == NavSection::Favorites,
+            limit: limit_now + 1,
+            offset: 0,
+        };
+        if semantic_job_busy
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let svc = svc_smart.clone();
+        let mut results = smart_results_effect;
+        let mut loading = smart_loading_effect;
+        let mut error = smart_error_effect;
+        let generation = generation.clone();
+        let busy = semantic_job_busy.clone();
+        let mut refresh = revision_tick;
+        spawn(async move {
+            if generation.load(std::sync::atomic::Ordering::Acquire) != gen {
+                busy.store(false, std::sync::atomic::Ordering::Release);
+                let next_revision = *refresh.read() + 1;
+                refresh.set(next_revision);
+                return;
+            }
+            let result = tokio::task::spawn_blocking(move || svc.query_hybrid(&q, limit_now + 1))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+            busy.store(false, std::sync::atomic::Ordering::Release);
+            if generation.load(std::sync::atomic::Ordering::Acquire) != gen {
+                let next_revision = *refresh.read() + 1;
+                refresh.set(next_revision);
+                return;
+            }
+            if generation.load(std::sync::atomic::Ordering::Acquire) == gen {
+                loading.set(false);
+                match result {
+                    Ok(entries) => {
+                        results.set(Some(entries));
+                        error.set(None);
+                    }
+                    Err(message) => {
+                        results.set(None);
+                        error.set(Some(message));
+                    }
+                }
+            }
+        });
+    });
+
+    let mut entries = if *smart_search.read() {
+        smart_results
+            .read()
+            .clone()
+            .unwrap_or_else(|| service.query_entries(&query))
+    } else {
+        service.query_entries(&query)
+    };
     let has_more = entries.len() > limit;
     if has_more {
         entries.truncate(limit);
@@ -246,10 +416,14 @@ pub fn ClipCraftUi() -> Element {
     let card_size_attr = settings.card_size.as_str();
 
     let mut show_toast = move |msg: &str| {
+        let next_seq = *toast_seq.read() + 1;
+        toast_seq.set(next_seq);
         toast_msg.set(Some(msg.to_string()));
         spawn(async move {
             tokio::time::sleep(Duration::from_millis(2200)).await;
-            toast_msg.set(None);
+            if *toast_seq.read() == next_seq {
+                toast_msg.set(None);
+            }
         });
     };
 
@@ -268,6 +442,7 @@ pub fn ClipCraftUi() -> Element {
     let svc_pause = service.clone();
     let svc_theme = service.clone();
     let svc_view = service.clone();
+    let svc_smart_toggle = service.clone();
     let svc_save = service.clone();
     let svc_menu_save = service.clone();
     let svc_add_ex = service.clone();
@@ -275,26 +450,20 @@ pub fn ClipCraftUi() -> Element {
     let svc_mk_folder = service.clone();
     let svc_rm_folder = service.clone();
     let svc_rm_tag = service.clone();
-    let svc_snip_copy = service.clone();
-    let svc_snip_create = service.clone();
-    let svc_snip_update = service.clone();
-    let svc_snip_del = service.clone();
-    let svc_kit_create = service.clone();
-    let svc_kit_dup = service.clone();
-    let svc_kit_del = service.clone();
-    let svc_kit_add_item = service.clone();
-    let svc_kit_upd_item = service.clone();
-    let svc_kit_mv_item = service.clone();
-    let svc_kit_del_item = service.clone();
-    let svc_kit_copy = service.clone();
+    let svc_ver_restore = service.clone();
     let svc_ver_copy = service.clone();
+    let svc_ver_rename = service.clone();
+    let svc_ver_dismiss = service.clone();
     let svc_ver_ungroup = service.clone();
     let svc_ver_del_rev = service.clone();
     let svc_ver_del_grp = service.clone();
+    let svc_ver_created = service.clone();
     let svc_export = service.clone();
     let svc_import = service.clone();
     let svc_backup = service.clone();
     let svc_restore = service.clone();
+    let svc_manual_update_check = service.clone();
+    let svc_update_dismiss = service.clone();
     let svc_modal_copy = service.clone();
     let svc_modal_copy_txt = service.clone();
     let svc_modal_replace = service.clone();
@@ -306,8 +475,6 @@ pub fn ClipCraftUi() -> Element {
     let svc_modal_exp = service.clone();
     let svc_modal_add_tag = service.clone();
     let svc_modal_rm_tag = service.clone();
-    let svc_modal_sim = service.clone();
-    let svc_modal_grp = service.clone();
     let svc_modal_redact = service.clone();
     let svc_modal_del = service.clone();
     let svc_pal_copy = service.clone();
@@ -356,9 +523,24 @@ pub fn ClipCraftUi() -> Element {
                     }
                 },
                 on_complete: move |final_settings: UserSettings| {
-                    let _ = svc_ob_done.save_settings(&final_settings);
-                    replay_onboarding.set(false);
-                    revision_tick.set(svc_ob_done.revision());
+                    match svc_ob_done.save_settings(&final_settings) {
+                        Ok(()) => {
+                            if final_settings.automatic_update_checks_enabled {
+                                startup_update_check_started.set(true);
+                                start_update_check(
+                                    svc_ob_done.clone(),
+                                    true,
+                                    update_checking,
+                                    update_check_error,
+                                );
+                            }
+                            replay_onboarding.set(false);
+                            revision_tick.set(svc_ob_done.revision());
+                        }
+                        Err(error) => {
+                            tracing::error!("Could not save onboarding settings: {error}");
+                        }
+                    }
                 },
                 on_skip: move |_| {
                     let mut next = svc_ob_skip.get_settings();
@@ -407,7 +589,12 @@ pub fn ClipCraftUi() -> Element {
                 if preview_entry.read().is_some() {
                     if ev.key() == Key::Escape {
                         preview_entry.set(None);
-                        similar_candidates.set(Vec::new());
+                    }
+                    return;
+                }
+                if guard_prompt.read().is_some() {
+                    if ev.key() == Key::Escape {
+                        guard_prompt.set(None);
                     }
                     return;
                 }
@@ -462,6 +649,9 @@ pub fn ClipCraftUi() -> Element {
                 on_select: move |sec| {
                     active_section.set(sec);
                     selected_card_idx.set(None);
+                    if sec == NavSection::Snippets {
+                        selected_kit_id.set(None);
+                    }
                     if sec.content_filter().is_some() {
                         type_filter.set(None);
                     }
@@ -579,11 +769,53 @@ pub fn ClipCraftUi() -> Element {
             }
 
             main { class: "main-area",
+                if let Some(version) = update_banner.clone() {
+                    div {
+                        class: "update-status",
+                        style: "margin-bottom: 12px;",
+                        div {
+                            strong { "Update available: ClipCraft v{version}" }
+                            p { class: "setting-desc",
+                                "Installed v{env!(\"CARGO_PKG_VERSION\")}. Open Settings for release notes and safe update instructions."
+                            }
+                        }
+                        div { style: "display: flex; flex-wrap: wrap; gap: 8px;",
+                            button {
+                                class: "btn",
+                                onclick: move |_| active_section.set(NavSection::Settings),
+                                "Update Instructions"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: {
+                                    let version = version.clone();
+                                    move |_| {
+                                        let _ = crate::system::update::open_official_release(&version);
+                                    }
+                                },
+                                "Open Official Release"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: {
+                                    let version = version.clone();
+                                    move |_| {
+                                        let mut next = svc_update_dismiss.get_settings();
+                                        next.update_dismissed_version = Some(version.clone());
+                                        if svc_update_dismiss.save_settings(&next).is_ok() {
+                                            revision_tick.set(svc_update_dismiss.revision());
+                                        }
+                                    }
+                                },
+                                "Dismiss"
+                            }
+                        }
+                    }
+                }
                 if !matches!(
                     *active_section.read(),
                     NavSection::Settings
                         | NavSection::Snippets
-                        | NavSection::PasteKits
                         | NavSection::Versions
                         | NavSection::Timeline
                         | NavSection::Rules
@@ -595,6 +827,10 @@ pub fn ClipCraftUi() -> Element {
                         date_filter: *date_filter.read(),
                         sort_order: *sort_order.read(),
                         view_mode: settings.view_mode,
+                        smart_search: *smart_search.read(),
+                        smart_search_available: crate::semantic::available(),
+                        smart_search_loading: *smart_loading.read(),
+                        smart_search_error: smart_error.read().clone(),
                         on_search: move |txt| {
                             search_draft.set(txt);
                             page_limit.set(60);
@@ -614,11 +850,23 @@ pub fn ClipCraftUi() -> Element {
                             let _ = svc_view.save_settings(&next);
                             revision_tick.set(svc_view.revision());
                         },
+                        on_smart_search: move |enabled| {
+                            smart_search.set(enabled);
+                            svc_smart_toggle.set_semantic_search_enabled(enabled);
+                            smart_results.set(None);
+                            smart_error.set(None);
+                            if enabled && *smart_search.read() {
+                                let next_revision = *revision_tick.read() + 1;
+                                revision_tick.set(next_revision);
+                            }
+                        },
                     }
 
                     Dashboard {
                         section: *active_section.read(),
                         entries: entries,
+                        smart_search: *smart_search.read(),
+                        search_text: debounced_search.read().clone(),
                         selected_index: *selected_card_idx.read(),
                         has_more: has_more,
                         view_mode: settings.view_mode,
@@ -656,8 +904,11 @@ pub fn ClipCraftUi() -> Element {
                             }
                         },
                         on_preview: move |entry| {
-                            similar_candidates.set(Vec::new());
                             preview_entry.set(Some(entry));
+                        },
+                        on_find_versions: move |entry: ClipboardEntry| {
+                            pending_version_entry_id.set(Some(entry.id));
+                            active_section.set(NavSection::Versions);
                         },
                         on_delete: move |id| {
                             if svc_del.delete_entry(id).is_ok() {
@@ -678,116 +929,19 @@ pub fn ClipCraftUi() -> Element {
                     }
                 } else if *active_section.read() == NavSection::Snippets {
                     SnippetsView {
-                        snippets: snippets.clone(),
+                        revision: _rev,
+                        active_workspace_id: active_ws_id,
+                        selected_folder_id: *selected_folder.read(),
                         folders: folders.clone(),
-                        on_copy: move |text: String| {
-                            if svc_snip_copy.copy_raw_text(&text).is_ok() {
-                                show_toast("Snippet copied to clipboard");
-                            }
-                        },
-                        on_create: move |(name, content, fid, tgs, abbr): (String, String, Option<i64>, Vec<String>, String)| {
-                            if svc_snip_create.create_snippet(&name, &content, fid, &tgs, active_ws_id, &abbr).is_ok() {
-                                revision_tick.set(svc_snip_create.revision());
-                                show_toast("Snippet saved");
-                            }
-                        },
-                        on_update: move |(id, name, content, fid, tgs, abbr): (i64, String, String, Option<i64>, Vec<String>, String)| {
-                            if svc_snip_update.update_snippet(id, &name, &content, fid, &tgs, active_ws_id, &abbr).is_ok() {
-                                revision_tick.set(svc_snip_update.revision());
-                                show_toast("Snippet updated");
-                            }
-                        },
-                        on_delete: move |id| {
-                            if svc_snip_del.delete_snippet(id).is_ok() {
-                                revision_tick.set(svc_snip_del.revision());
-                                show_toast("Snippet deleted");
-                            }
-                        },
-                    }
-                } else if *active_section.read() == NavSection::PasteKits {
-                    PasteKitsView {
-                        kits: paste_kits.clone(),
-                        selected_kit_id: eff_kit_id,
-                        selected_items: selected_kit_items,
-                        active_step: *kit_step.read(),
-                        is_running: *kit_running.read(),
-                        is_paused: *kit_paused.read(),
-                        on_select_kit: move |kid| {
+                        opened_sequence_id: *selected_kit_id.read(),
+                        on_select_sequence: move |kid| {
                             selected_kit_id.set(kid);
-                            kit_step.set(0);
-                            kit_running.set(false);
-                            kit_paused.set(false);
                         },
-                        on_create_kit: move |(name, desc, tgs): (String, String, Vec<String>)| {
-                            match svc_kit_create.create_paste_kit(&name, &desc, active_ws_id, &tgs) {
-                                Ok(kid) => {
-                                    selected_kit_id.set(Some(kid));
-                                    revision_tick.set(svc_kit_create.revision());
-                                    show_toast("Paste Kit created");
-                                }
-                                Err(e) => show_toast(&e),
-                            }
+                        on_changed: move |rev| {
+                            revision_tick.set(rev);
                         },
-                        on_duplicate_kit: move |kid| {
-                            if let Ok(new_id) = svc_kit_dup.duplicate_paste_kit(kid) {
-                                selected_kit_id.set(Some(new_id));
-                                revision_tick.set(svc_kit_dup.revision());
-                                show_toast("Paste Kit duplicated");
-                            }
-                        },
-                        on_delete_kit: move |kid| {
-                            if svc_kit_del.delete_paste_kit(kid).is_ok() {
-                                if *selected_kit_id.read() == Some(kid) {
-                                    selected_kit_id.set(None);
-                                }
-                                revision_tick.set(svc_kit_del.revision());
-                                show_toast("Paste Kit deleted");
-                            }
-                        },
-                        on_add_item: move |(kid, title, content): (i64, String, String)| {
-                            if svc_kit_add_item.add_paste_kit_item(kid, &title, &content, None).is_ok() {
-                                revision_tick.set(svc_kit_add_item.revision());
-                                show_toast("Step added");
-                            }
-                        },
-                        on_update_item: move |(item_id, title, content): (i64, String, String)| {
-                            if svc_kit_upd_item.update_paste_kit_item(item_id, &title, &content).is_ok() {
-                                revision_tick.set(svc_kit_upd_item.revision());
-                                show_toast("Step updated");
-                            }
-                        },
-                        on_move_item: move |(kid, item_id, move_up): (i64, i64, bool)| {
-                            if svc_kit_mv_item.move_paste_kit_item(kid, item_id, move_up).is_ok() {
-                                revision_tick.set(svc_kit_mv_item.revision());
-                            }
-                        },
-                        on_delete_item: move |item_id| {
-                            if svc_kit_del_item.delete_paste_kit_item(item_id).is_ok() {
-                                revision_tick.set(svc_kit_del_item.revision());
-                                show_toast("Step deleted");
-                            }
-                        },
-                        on_copy_content: move |txt: String| {
-                            if svc_kit_copy.copy_raw_text(&txt).is_ok() {
-                                show_toast("Step copied to clipboard");
-                            }
-                        },
-                        on_runner_control: move |(action, step): (&'static str, usize)| {
-                            kit_step.set(step);
-                            match action {
-                                "start" | "resume" | "prev" | "next" => {
-                                    kit_running.set(true);
-                                    kit_paused.set(false);
-                                }
-                                "pause" => {
-                                    kit_paused.set(true);
-                                }
-                                "reset" => {
-                                    kit_running.set(false);
-                                    kit_paused.set(false);
-                                }
-                                _ => {}
-                            }
+                        on_toast: move |msg: String| {
+                            show_toast(&msg);
                         },
                     }
                 } else if *active_section.read() == NavSection::Versions {
@@ -795,22 +949,58 @@ pub fn ClipCraftUi() -> Element {
                         groups: version_groups,
                         selected_group_id: eff_group_id,
                         revisions: version_revisions,
+                        active_workspace_id: active_ws_id,
+                        how_it_works_dismissed: settings.version_how_it_works_dismissed,
+                        pending_entry_scan: *pending_version_entry_id.read(),
+                        on_clear_pending_entry_scan: move |_| pending_version_entry_id.set(None),
                         on_select_group: move |gid| selected_version_group.set(gid),
-                        on_copy_revision: move |id| {
-                            if svc_ver_copy.restore_to_clipboard(id).is_ok() {
-                                show_toast("Revision restored to clipboard");
+                        on_dismiss_how_it_works: move |_| {
+                            let mut next = svc_ver_dismiss.get_settings();
+                            next.version_how_it_works_dismissed = true;
+                            if svc_ver_dismiss.save_settings(&next).is_ok() {
+                                revision_tick.set(svc_ver_dismiss.revision());
+                            }
+                        },
+                        on_restore_version: move |id| {
+                            match svc_ver_restore.restore_version_entry(id) {
+                                Ok(_) => {
+                                    revision_tick.set(svc_ver_restore.revision());
+                                    show_toast("Version restored to clipboard");
+                                }
+                                Err(err) => show_toast(&format!("Restore failed: {}", err)),
+                            }
+                        },
+                        on_copy_version: move |id| {
+                            match svc_ver_copy.restore_to_clipboard(id) {
+                                Ok(_) => show_toast("Copied version to clipboard"),
+                                Err(err) => show_toast(&format!("Copy failed: {}", err)),
+                            }
+                        },
+                        on_rename_group: move |(gid, title): (i64, String)| {
+                            match svc_ver_rename.rename_version_group(gid, &title) {
+                                Ok(_) => {
+                                    revision_tick.set(svc_ver_rename.revision());
+                                    show_toast("Version group renamed");
+                                }
+                                Err(err) => show_toast(&err),
                             }
                         },
                         on_ungroup_revision: move |id| {
                             if svc_ver_ungroup.ungroup_entry(id).is_ok() {
                                 revision_tick.set(svc_ver_ungroup.revision());
-                                show_toast("Revision ungrouped");
+                                show_toast("Version removed from group");
                             }
                         },
-                        on_delete_revision: move |id| {
-                            if svc_ver_del_rev.delete_entry(id).is_ok() {
+                        on_delete_entries: move |ids: Vec<i64>| {
+                            let mut deleted_any = false;
+                            for id in ids {
+                                if svc_ver_del_rev.delete_entry(id).is_ok() {
+                                    deleted_any = true;
+                                }
+                            }
+                            if deleted_any {
                                 revision_tick.set(svc_ver_del_rev.revision());
-                                show_toast("Revision deleted");
+                                show_toast("Clipboard entries permanently deleted");
                             }
                         },
                         on_delete_group: move |(gid, del_entries): (i64, bool)| {
@@ -819,8 +1009,12 @@ pub fn ClipCraftUi() -> Element {
                                     selected_version_group.set(None);
                                 }
                                 revision_tick.set(svc_ver_del_grp.revision());
-                                show_toast("Version group removed");
+                                show_toast("Versions ungrouped");
                             }
+                        },
+                        on_group_created: move |gid| {
+                            selected_version_group.set(Some(gid));
+                            revision_tick.set(svc_ver_created.revision());
                         },
                     }
                 } else if *active_section.read() == NavSection::Timeline {
@@ -846,7 +1040,6 @@ pub fn ClipCraftUi() -> Element {
                             }
                         },
                         on_preview: move |entry| {
-                            similar_candidates.set(Vec::new());
                             preview_entry.set(Some(entry));
                         },
                         on_load_more: move |_| {
@@ -858,36 +1051,49 @@ pub fn ClipCraftUi() -> Element {
                     RulesView {
                         rules: rules,
                         workspaces: active_workspaces.clone(),
+                        active_workspace_id: active_ws_id,
                         last_rule_match: service.last_rule_match(),
                         on_create_rule: move |(name, prio, ws_id, ck, cv, ak, av): RuleCreatePayload| {
-                            if svc_rule_mk.create_rule(&name, prio, ws_id, ck, &cv, ak, &av).is_ok() {
-                                revision_tick.set(svc_rule_mk.revision());
-                                show_toast("Automation rule created");
+                            match svc_rule_mk.create_rule(&name, prio, ws_id, ck, &cv, ak, &av) {
+                                Ok(_) => {
+                                    revision_tick.set(svc_rule_mk.revision());
+                                    show_toast("Automation rule created");
+                                }
+                                Err(error) => show_toast(&format!("Could not create rule: {error}")),
                             }
                         },
                         on_toggle_rule: move |(id, enabled): (i64, bool)| {
-                            if svc_rule_tog.toggle_rule(id, enabled).is_ok() {
-                                revision_tick.set(svc_rule_tog.revision());
-                                show_toast("Rule updated");
+                            match svc_rule_tog.toggle_rule(id, enabled) {
+                                Ok(()) => {
+                                    revision_tick.set(svc_rule_tog.revision());
+                                    show_toast("Rule updated");
+                                }
+                                Err(error) => show_toast(&format!("Could not update rule: {error}")),
                             }
                         },
                         on_delete_rule: move |id| {
-                            if svc_rule_del.delete_rule(id).is_ok() {
-                                revision_tick.set(svc_rule_del.revision());
-                                show_toast("Rule deleted");
+                            match svc_rule_del.delete_rule(id) {
+                                Ok(()) => {
+                                    revision_tick.set(svc_rule_del.revision());
+                                    show_toast("Rule deleted");
+                                }
+                                Err(error) => show_toast(&format!("Could not delete rule: {error}")),
                             }
                         },
                         on_reset_defaults: move |_| {
-                            if svc_rule_rst.reset_default_rules().is_ok() {
-                                revision_tick.set(svc_rule_rst.revision());
-                                show_toast("Default rules restored");
+                            match svc_rule_rst.reset_default_rules() {
+                                Ok(()) => {
+                                    revision_tick.set(svc_rule_rst.revision());
+                                    show_toast("Default rules restored");
+                                }
+                                Err(error) => show_toast(&format!("Could not reset rules: {error}")),
                             }
                         },
                     }
                 } else if *active_section.read() == NavSection::Statistics {
                     StatsView {
+                        revision: _rev,
                         stats: stats.clone(),
-                        daily_activity: service.get_daily_activity(14),
                         workspace_count: active_workspaces.len(),
                         backend_name: service.backend_name(),
                     }
@@ -898,9 +1104,25 @@ pub fn ClipCraftUi() -> Element {
                         stats: stats,
                         active_workspace_name: active_workspace_name,
                         on_save: move |next| {
-                            if svc_save.save_settings(&next).is_ok() {
-                                revision_tick.set(svc_save.revision());
-                                show_toast("Settings saved");
+                            match svc_save.save_settings(&next) {
+                                Ok(()) => {
+                                    if !auto_update_checks_enabled
+                                        && next.automatic_update_checks_enabled
+                                    {
+                                        startup_update_check_started.set(true);
+                                        start_update_check(
+                                            svc_save.clone(),
+                                            true,
+                                            update_checking,
+                                            update_check_error,
+                                        );
+                                    }
+                                    revision_tick.set(svc_save.revision());
+                                    show_toast("Settings saved");
+                                }
+                                Err(error) => {
+                                    show_toast(&format!("Could not save settings: {error}"));
+                                }
                             }
                         },
                         on_add_exclusion: move |app_name: String| {
@@ -965,6 +1187,21 @@ pub fn ClipCraftUi() -> Element {
                         on_replay_onboarding: move |_| {
                             replay_onboarding.set(true);
                         },
+                        on_check_updates: move |_| {
+                            start_update_check(
+                                svc_manual_update_check.clone(),
+                                false,
+                                update_checking,
+                                update_check_error,
+                            );
+                        },
+                        on_open_release: move |version: String| {
+                            if let Err(error) = crate::system::update::open_official_release(&version) {
+                                show_toast(&error);
+                            }
+                        },
+                        checking_updates: *update_checking.read(),
+                        update_check_error: update_check_error.read().clone(),
                     }
                 }
             }
@@ -975,10 +1212,8 @@ pub fn ClipCraftUi() -> Element {
                     folders: folders,
                     all_tags: tags,
                     workspaces: active_workspaces.clone(),
-                    similar_candidates: similar_candidates.read().clone(),
                     on_close: move |_| {
                         preview_entry.set(None);
-                        similar_candidates.set(Vec::new());
                     },
                     on_copy: move |id| {
                         if svc_modal_copy.restore_to_clipboard(id).is_ok() {
@@ -1068,21 +1303,9 @@ pub fn ClipCraftUi() -> Element {
                         }
                     },
                     on_find_similar: move |id| {
-                        let sim = svc_modal_sim.find_similar_entries(id);
-                        similar_candidates.set(sim);
-                    },
-                    on_group_versions: move |(ids, title): (Vec<i64>, String)| {
-                        match svc_modal_grp.group_entries_into_version(&ids, &title, active_ws_id) {
-                            Ok(gid) => {
-                                selected_version_group.set(Some(gid));
-                                active_section.set(NavSection::Versions);
-                                preview_entry.set(None);
-                                similar_candidates.set(Vec::new());
-                                revision_tick.set(svc_modal_grp.revision());
-                                show_toast("Created version history group");
-                            }
-                            Err(e) => show_toast(&e),
-                        }
+                        preview_entry.set(None);
+                        pending_version_entry_id.set(Some(id));
+                        active_section.set(NavSection::Versions);
                     },
                     on_save_redacted_image: move |png_bytes: Vec<u8>| {
                         match svc_modal_redact.save_redacted_image(&png_bytes, active_ws_id) {
@@ -1129,8 +1352,7 @@ pub fn ClipCraftUi() -> Element {
                     },
                     on_open_kit: move |kid| {
                         selected_kit_id.set(Some(kid));
-                        kit_step.set(0);
-                        active_section.set(NavSection::PasteKits);
+                        active_section.set(NavSection::Snippets);
                     },
                     on_command: move |cmd_id: &'static str| match cmd_id {
                         "private" => {
@@ -1148,7 +1370,10 @@ pub fn ClipCraftUi() -> Element {
                             show_toast(if next.monitoring_paused { "Monitoring paused" } else { "Monitoring resumed" });
                         }
                         "timeline" => active_section.set(NavSection::Timeline),
-                        "kits" => active_section.set(NavSection::PasteKits),
+                        "snippets" | "kits" => {
+                            selected_kit_id.set(None);
+                            active_section.set(NavSection::Snippets);
+                        }
                         "versions" => active_section.set(NavSection::Versions),
                         "rules" => active_section.set(NavSection::Rules),
                         "settings" => active_section.set(NavSection::Settings),
@@ -1178,7 +1403,12 @@ pub fn ClipCraftUi() -> Element {
             }
 
             if let Some(msg) = toast_msg.read().clone() {
-                div { class: "toast", "{msg}" }
+                div {
+                    class: "toast",
+                    role: "status",
+                    "aria-live": "polite",
+                    "{msg}"
+                }
             }
         }
     }

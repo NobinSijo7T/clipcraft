@@ -1,5 +1,5 @@
 Name:           clipcraft
-Version:        %{?pkg_version}%{!?pkg_version:0.1.0}
+Version:        %{?pkg_version}%{!?pkg_version:1.0.1}
 Release:        %{?pkg_release}%{!?pkg_release:1}%{?dist}
 Summary:        Rust-based Linux clipboard manager
 
@@ -26,6 +26,7 @@ Requires:       libnotify
 Requires:       hicolor-icon-theme
 Requires:       xprop
 Requires:       curl
+Requires:       xdg-utils
 
 %description
 ClipCraft is a native Rust desktop clipboard manager for Fedora Linux
@@ -52,12 +53,27 @@ fi
 
 desktop-file-validate %{buildroot}%{_datadir}/applications/clipcraft.desktop
 
+MODEL_DIR="assets/models"
+test -s "${MODEL_DIR}/semantic/all-minilm-l6-v2/onnx/model_quantized.onnx" || { echo "Missing Smart Search ONNX model" >&2; exit 1; }
+test -s "${MODEL_DIR}/semantic/all-minilm-l6-v2/LICENSE" || { echo "Missing Smart Search model licence" >&2; exit 1; }
+test -s "${MODEL_DIR}/ocr/pp-ocrv5/detection/PP-OCRv5_mobile_det_infer/inference.pdiparams" || { echo "Missing OCR detection model" >&2; exit 1; }
+test -s "${MODEL_DIR}/ocr/pp-ocrv5/recognition/en_PP-OCRv5_mobile_rec_infer/inference.pdiparams" || { echo "Missing OCR recognition model" >&2; exit 1; }
+install -d %{buildroot}%{_datadir}/clipcraft/models
+cp -a "${MODEL_DIR}/." %{buildroot}%{_datadir}/clipcraft/models/
+install -Dm644 THIRD_PARTY_NOTICES.md %{buildroot}%{_datadir}/doc/clipcraft/THIRD_PARTY_NOTICES.md
+
 %files
 %license LICENSE
 %{_bindir}/clipcraft
 %{_datadir}/applications/clipcraft.desktop
 %{_datadir}/icons/hicolor/*/apps/clipcraft.png
+%{_datadir}/clipcraft/models/
+%{_datadir}/doc/clipcraft/THIRD_PARTY_NOTICES.md
 
 %changelog
-* Sat Nov 28 2026 ClipCraft Contributors <dev@clipcraft.local> - 0.1.0-1
+* Mon Nov 30 2026 ClipCraft Contributors - 1.0.1-1
+- Fix Quick Paste selection, keyboard navigation, and window dragging
+- Add support and security issue intake documentation
+
+* Sat Nov 28 2026 ClipCraft Contributors - 1.0.0-1
 - Initial Fedora RPM release of ClipCraft

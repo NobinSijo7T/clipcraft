@@ -25,7 +25,6 @@ pub fn PreviewModal(
     folders: Vec<Folder>,
     all_tags: Vec<Tag>,
     workspaces: Vec<Workspace>,
-    similar_candidates: Vec<(ClipboardEntry, f32)>,
     on_close: EventHandler<()>,
     on_copy: EventHandler<i64>,
     on_copy_text: EventHandler<String>,
@@ -39,7 +38,6 @@ pub fn PreviewModal(
     on_add_tag: EventHandler<(i64, String)>,
     on_remove_tag: EventHandler<(i64, i64)>,
     on_find_similar: EventHandler<i64>,
-    on_group_versions: EventHandler<(Vec<i64>, String)>,
     on_save_redacted_image: EventHandler<Vec<u8>>,
     on_delete: EventHandler<i64>,
 ) -> Element {
@@ -63,7 +61,6 @@ pub fn PreviewModal(
     let mut tag_input = use_signal(String::new);
     let mut active_tab = use_signal(|| InspectorTab::Source);
     let mut allow_remote_html = use_signal(|| false);
-    let mut show_similar = use_signal(|| false);
 
     // Screenshot redaction state (Undo/Redo stack)
     let mut redact_open = use_signal(|| false);
@@ -118,6 +115,8 @@ pub fn PreviewModal(
             onclick: move |_| on_close.call(()),
             div {
                 class: "modal-panel",
+                role: "dialog",
+                "aria-modal": "true",
                 onclick: move |ev| ev.stop_propagation(),
                 div { class: "modal-header",
                     div {
@@ -137,17 +136,11 @@ pub fn PreviewModal(
                         }
                     }
                     div { class: "action-group",
-                        if entry.content_type != ContentType::Image {
+                        if entry.content_type == ContentType::Text && !entry.is_sensitive {
                             button {
-                                class: if *show_similar.read() { "btn btn-primary" } else { "btn" },
-                                onclick: move |_| {
-                                    let next = !*show_similar.read();
-                                    show_similar.set(next);
-                                    if next {
-                                        on_find_similar.call(entry_id);
-                                    }
-                                },
-                                "Find Similar"
+                                class: "btn",
+                                onclick: move |_| on_find_similar.call(entry_id),
+                                "Find Previous Versions"
                             }
                         }
                         button {
@@ -246,56 +239,6 @@ pub fn PreviewModal(
                                                 onclick: move |_| on_remove_tag.call((entry_id, tid)),
                                                 "×"
                                             }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if *show_similar.read() {
-                        div {
-                            class: "settings-card",
-                            style: "margin-bottom: 14px; padding: 12px;",
-                            div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;",
-                                strong { "Similar Revisions in Workspace" }
-                                if !similar_candidates.is_empty() {
-                                    {
-                                        let mut ids = vec![entry_id];
-                                        ids.extend(similar_candidates.iter().map(|(c, _)| c.id));
-                                        let default_title = entry
-                                            .preview_text
-                                            .lines()
-                                            .next()
-                                            .unwrap_or("Revision Group")
-                                            .chars()
-                                            .take(40)
-                                            .collect::<String>();
-                                        rsx! {
-                                            button {
-                                                class: "btn btn-primary",
-                                                onclick: move |_| {
-                                                    on_group_versions.call((ids.clone(), default_title.clone()));
-                                                    show_similar.set(false);
-                                                },
-                                                "Group into Version History"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if similar_candidates.is_empty() {
-                                div { class: "setting-desc", "No similar text entries (≥40% overlap) found in this workspace." }
-                            } else {
-                                div { style: "display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto;",
-                                    for (cand, score) in &similar_candidates {
-                                        div {
-                                            key: "sim-{cand.id}",
-                                            style: "display: flex; justify-content: space-between; gap: 8px; font-size: 12px;",
-                                            span { style: "overflow: hidden; text-overflow: ellipsis; white-space: nowrap;",
-                                                "#{cand.id}: {cand.preview_text}"
-                                            }
-                                            span { class: "pill", "{(score * 100.0).round() as i32}% match" }
                                         }
                                     }
                                 }

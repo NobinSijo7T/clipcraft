@@ -8,6 +8,8 @@ use dioxus::prelude::*;
 pub fn Dashboard(
     section: NavSection,
     entries: Vec<ClipboardEntry>,
+    smart_search: bool,
+    search_text: String,
     selected_index: Option<usize>,
     has_more: bool,
     view_mode: ViewMode,
@@ -17,6 +19,7 @@ pub fn Dashboard(
     on_pin: EventHandler<i64>,
     on_favorite: EventHandler<i64>,
     on_preview: EventHandler<ClipboardEntry>,
+    on_find_versions: EventHandler<ClipboardEntry>,
     on_delete: EventHandler<i64>,
     on_load_more: EventHandler<()>,
     on_clear_history: EventHandler<()>,
@@ -103,6 +106,7 @@ pub fn Dashboard(
                             on_pin: move |id| on_pin.call(id),
                             on_favorite: move |id| on_favorite.call(id),
                             on_preview: move |e| on_preview.call(e),
+                            on_find_versions: move |e| on_find_versions.call(e),
                             on_delete: move |id| on_delete.call(id),
                         }
                     }
@@ -116,8 +120,13 @@ pub fn Dashboard(
             if !has_regular && (!show_split_pinned || !has_pinned) {
                 div { class: "empty-state",
                     PixelSproutMark {}
-                    h3 { "No clipboard items here yet" }
-                    p { "Copy text, links, files, or capture a screenshot and it will appear here automatically." }
+                    if smart_search && !search_text.trim().is_empty() {
+                        h3 { "No matching results" }
+                        p { "Try describing what you're looking for differently." }
+                    } else {
+                        h3 { "No clipboard items here yet" }
+                        p { "Copy text, links, files, or capture a screenshot and it will appear here automatically." }
+                    }
                 }
             } else if has_regular {
                 div { class: "{container_class}",
@@ -130,6 +139,7 @@ pub fn Dashboard(
                             on_pin: move |id| on_pin.call(id),
                             on_favorite: move |id| on_favorite.call(id),
                             on_preview: move |e| on_preview.call(e),
+                            on_find_versions: move |e| on_find_versions.call(e),
                             on_delete: move |id| on_delete.call(id),
                         }
                     }

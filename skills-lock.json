@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "skills": {
+    "i-have-adhd": {
+      "source": "ayghri/i-have-adhd",
+      "commit": "bc3cc3caab7f4c296ac1fc8ad6b36797bee03825",
+      "sourceType": "github",
+      "skillPath": "skills/i-have-adhd/SKILL.md",
+      "computedHash": "894c54f32643b3ff9f626bbb758f12a704c354dbf8ce6b4939f7971a16827ae1"
+    }
+  }
+}

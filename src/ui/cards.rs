@@ -13,6 +13,7 @@ pub fn ClipboardCard(
     on_pin: EventHandler<i64>,
     on_favorite: EventHandler<i64>,
     on_preview: EventHandler<ClipboardEntry>,
+    on_find_versions: EventHandler<ClipboardEntry>,
     on_delete: EventHandler<i64>,
 ) -> Element {
     let service = use_context::<AppService>();
@@ -31,9 +32,17 @@ pub fn ClipboardCard(
         .unwrap_or_else(|| "System".to_string());
 
     let entry_id = entry.id;
+    let can_find_versions = entry.content_type == ContentType::Text
+        && !entry.is_sensitive
+        && entry
+            .text_content
+            .as_deref()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false);
     let preview_entry = entry.clone();
     let preview_entry2 = entry.clone();
     let preview_entry3 = entry.clone();
+    let versions_entry = entry.clone();
 
     let thumb_uri = entry
         .image
@@ -200,16 +209,60 @@ pub fn ClipboardCard(
                         ChevronCapsule {}
                     }
                     button {
-                        class: if entry.is_pinned { "btn-icon is-active" } else { "btn-icon" },
+                        class: if entry.is_pinned {
+                            "card-toggle-action pin-toggle is-active"
+                        } else {
+                            "card-toggle-action pin-toggle"
+                        },
                         title: if entry.is_pinned { "Unpin" } else { "Pin" },
+                        "aria-label": if entry.is_pinned { "Unpin clip" } else { "Pin clip" },
+                        "aria-pressed": if entry.is_pinned { "true" } else { "false" },
                         onclick: move |_| on_pin.call(entry_id),
-                        if entry.is_pinned { "Pinned" } else { "Pin" }
+                        svg {
+                            "aria-hidden": "true",
+                            class: "card-toggle-icon",
+                            width: "16",
+                            height: "16",
+                            view_box: "0 0 16 16",
+                            fill: "none",
+                            path {
+                                d: "M5 2.5H11L10 6.5L12 8.5V9.5H8.5V13.5L8 14L7.5 13.5V9.5H4V8.5L6 6.5L5 2.5Z",
+                                stroke: "currentColor",
+                                stroke_width: "1.3",
+                                stroke_linejoin: "round",
+                                class: "card-toggle-shape",
+                            }
+                        }
                     }
                     button {
-                        class: if entry.is_favorite { "btn-icon is-active" } else { "btn-icon" },
+                        class: if entry.is_favorite {
+                            "card-toggle-action favorite-toggle is-active"
+                        } else {
+                            "card-toggle-action favorite-toggle"
+                        },
                         title: if entry.is_favorite { "Remove favorite" } else { "Favorite" },
+                        "aria-label": if entry.is_favorite {
+                            "Remove from favorites"
+                        } else {
+                            "Add to favorites"
+                        },
+                        "aria-pressed": if entry.is_favorite { "true" } else { "false" },
                         onclick: move |_| on_favorite.call(entry_id),
-                        if entry.is_favorite { "Starred" } else { "Star" }
+                        svg {
+                            "aria-hidden": "true",
+                            class: "card-toggle-icon",
+                            width: "16",
+                            height: "16",
+                            view_box: "0 0 16 16",
+                            fill: "none",
+                            path {
+                                d: "M8 1.75L9.9 5.6L14.15 6.22L11.08 9.21L11.8 13.45L8 11.45L4.2 13.45L4.92 9.21L1.85 6.22L6.1 5.6L8 1.75Z",
+                                stroke: "currentColor",
+                                stroke_width: "1.3",
+                                stroke_linejoin: "round",
+                                class: "card-toggle-shape",
+                            }
+                        }
                     }
                 }
 
@@ -224,6 +277,29 @@ pub fn ClipboardCard(
                         onclick: move |_| on_delete.call(entry_id),
                         "Delete"
                     }
+                }
+            }
+
+            if can_find_versions {
+                button {
+                    class: "card-secondary-action",
+                    title: "Find Previous Versions",
+                    onclick: move |_| on_find_versions.call(versions_entry.clone()),
+                    span { class: "card-secondary-action-left",
+                        svg {
+                            "aria-hidden": "true",
+                            width: "14",
+                            height: "14",
+                            view_box: "0 0 16 16",
+                            fill: "none",
+                            circle { cx: "4.5", cy: "4", r: "1.5", stroke: "currentColor", stroke_width: "1.35" }
+                            circle { cx: "4.5", cy: "12", r: "1.5", stroke: "currentColor", stroke_width: "1.35" }
+                            circle { cx: "11.5", cy: "6", r: "1.5", stroke: "currentColor", stroke_width: "1.35" }
+                            path { d: "M4.5 5.5V10.5M4.5 10C7.5 10 11.5 9.5 11.5 7.5", stroke: "currentColor", stroke_width: "1.35" }
+                        }
+                        "Find Previous Versions"
+                    }
+                    span { class: "card-secondary-chevron", "›" }
                 }
             }
         }

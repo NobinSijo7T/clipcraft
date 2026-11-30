@@ -1,0 +1,2 @@
+assets/models/**/*.onnx filter=lfs diff=lfs merge=lfs -text
+assets/models/**/*.pdiparams filter=lfs diff=lfs merge=lfs -text

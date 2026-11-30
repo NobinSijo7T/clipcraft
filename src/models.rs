@@ -131,6 +131,29 @@ pub struct VersionGroup {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionGroupSummary {
+    pub group: VersionGroup,
+    pub version_count: usize,
+    pub latest_updated_at: Option<DateTime<Utc>>,
+    pub latest_preview: String,
+    pub latest_entry_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VersionCandidate {
+    pub entry: ClipboardEntry,
+    pub similarity_score: f32,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiscoveredVersionCluster {
+    pub anchor: ClipboardEntry,
+    pub suggested_title: String,
+    pub candidates: Vec<VersionCandidate>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipboardEntry {
     pub id: i64,
@@ -414,11 +437,24 @@ pub struct UserSettings {
     pub start_minimized: bool,
     pub run_in_background: bool,
     pub show_notifications: bool,
+    pub automatic_update_checks_enabled: bool,
     pub poll_interval_ms: u64,
     pub active_workspace_id: i64,
     pub palette_shortcut: String,
     pub paste_guard_enabled: bool,
     pub onboarding_completed: bool,
+    pub version_how_it_works_dismissed: bool,
+    pub update_last_checked_at: Option<String>,
+    pub update_latest_version: Option<String>,
+    pub update_latest_title: Option<String>,
+    pub update_latest_notes: Option<String>,
+    pub update_latest_published_at: Option<String>,
+    pub update_notified_version: Option<String>,
+    pub update_dismissed_version: Option<String>,
+    pub update_rpm_asset_name: Option<String>,
+    pub update_deb_asset_name: Option<String>,
+    pub update_checksums_asset_name: Option<String>,
+    pub update_checksums_signature_asset_name: Option<String>,
 }
 
 impl Default for UserSettings {
@@ -444,11 +480,24 @@ impl Default for UserSettings {
             start_minimized: false,
             run_in_background: true,
             show_notifications: false,
+            automatic_update_checks_enabled: false,
             poll_interval_ms: 500,
             active_workspace_id: 1,
             palette_shortcut: "<Control><Alt>k".to_string(),
             paste_guard_enabled: true,
             onboarding_completed: false,
+            version_how_it_works_dismissed: false,
+            update_last_checked_at: None,
+            update_latest_version: None,
+            update_latest_title: None,
+            update_latest_notes: None,
+            update_latest_published_at: None,
+            update_notified_version: None,
+            update_dismissed_version: None,
+            update_rpm_asset_name: None,
+            update_deb_asset_name: None,
+            update_checksums_asset_name: None,
+            update_checksums_signature_asset_name: None,
         }
     }
 }
@@ -464,6 +513,76 @@ pub struct HistoryStats {
     pub image_count: usize,
     pub image_storage_bytes: u64,
     pub recent_24h_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatsRange {
+    Last7Days,
+    Last14Days,
+    Last30Days,
+    AllTime,
+}
+
+impl StatsRange {
+    pub fn days(&self) -> Option<i64> {
+        match self {
+            StatsRange::Last7Days => Some(7),
+            StatsRange::Last14Days => Some(14),
+            StatsRange::Last30Days => Some(30),
+            StatsRange::AllTime => None,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            StatsRange::Last7Days => "Last 7 days",
+            StatsRange::Last14Days => "Last 14 days",
+            StatsRange::Last30Days => "Last 30 days",
+            StatsRange::AllTime => "All history",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DailyActivityPoint {
+    pub date_iso: String,
+    pub label: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentTypeSlice {
+    pub content_type: ContentType,
+    pub label: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceAppStat {
+    pub app_name: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StorageBreakdown {
+    pub images_bytes: u64,
+    pub file_refs_bytes: u64,
+    pub text_links_bytes: u64,
+    pub database_file_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatisticsDashboardData {
+    pub range: StatsRange,
+    pub filtered_total: usize,
+    pub distinct_active_days: usize,
+    pub daily_activity: Vec<DailyActivityPoint>,
+    pub content_breakdown: Vec<ContentTypeSlice>,
+    pub hourly_activity: [usize; 24],
+    pub weekday_activity: [usize; 7],
+    pub top_source_apps: Vec<SourceAppStat>,
+    pub unattributed_app_count: usize,
+    pub storage: StorageBreakdown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

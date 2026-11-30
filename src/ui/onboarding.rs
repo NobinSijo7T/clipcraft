@@ -33,7 +33,7 @@ fn brand_icon_data_uri() -> &'static str {
         .as_str()
 }
 
-const STEP_NAMES: [&str; 8] = [
+const STEP_NAMES: [&str; 9] = [
     "Welcome",
     "Features",
     "Clipboard",
@@ -41,6 +41,7 @@ const STEP_NAMES: [&str; 8] = [
     "Exclusions",
     "Retention",
     "Shortcuts",
+    "Updates",
     "Theme",
 ];
 
@@ -140,10 +141,12 @@ pub fn OnboardingOnlyUi() -> Element {
     let svc_finish = service.clone();
     let svc_add_ex = service.clone();
     let svc_rm_ex = service.clone();
+    let initial_theme = initial_settings.theme;
 
     let mut exclusions_sig = use_signal(|| initial_exclusions);
 
     use_effect(move || {
+        crate::ui::configure_gtk_theme(initial_theme);
         crate::ui::configure_gtk_window_controls();
     });
 
@@ -223,9 +226,9 @@ fn render_features_step() -> Element {
             }
             div { class: "onboarding-feature-tile",
                 div { class: "onboarding-tile-icon", OnboardingIcon { kind: ObIcon::Layers } }
-                h3 { class: "onboarding-tile-title", "Workspaces & Paste Kits" }
+                h3 { class: "onboarding-tile-title", "Workspaces & Snippets" }
                 p { class: "onboarding-tile-copy",
-                    "Separate work contexts, pin priority items, and replay ordered multi-step snippets."
+                    "Separate work contexts, pin priority items, and save single templates or step-by-step paste sequences."
                 }
             }
             div { class: "onboarding-feature-tile",
@@ -702,6 +705,66 @@ fn OnboardingShortcutsStep(
 }
 
 #[component]
+fn OnboardingUpdatesStep(mut draft: Signal<UserSettings>) -> Element {
+    let current = draft.read().clone();
+    rsx! {
+        div { class: "onboarding-step-head",
+            h2 { class: "onboarding-step-title", "Keep ClipCraft up to date" }
+            p { class: "onboarding-lead",
+                "Choose whether ClipCraft should automatically check for new versions. You can change this preference anytime in Settings."
+            }
+        }
+        div { class: "onboarding-step-body onboarding-panel-stack",
+            div { class: "onboarding-update-choice-grid",
+                button {
+                    class: if current.automatic_update_checks_enabled {
+                        "onboarding-update-choice is-selected"
+                    } else {
+                        "onboarding-update-choice"
+                    },
+                    "aria-pressed": if current.automatic_update_checks_enabled { "true" } else { "false" },
+                    onclick: move |_| {
+                        let mut next = draft.read().clone();
+                        next.automatic_update_checks_enabled = true;
+                        draft.set(next);
+                    },
+                    div { class: "onboarding-update-choice-title",
+                        OnboardingIcon { kind: ObIcon::Check }
+                        span { "Enable automatic update checks" }
+                    }
+                    p { class: "onboarding-setting-desc",
+                        "ClipCraft will check at app startup, no more than once every 24 hours, and notify you when a stable update is available."
+                    }
+                }
+                button {
+                    class: if !current.automatic_update_checks_enabled {
+                        "onboarding-update-choice is-selected"
+                    } else {
+                        "onboarding-update-choice"
+                    },
+                    "aria-pressed": if !current.automatic_update_checks_enabled { "true" } else { "false" },
+                    onclick: move |_| {
+                        let mut next = draft.read().clone();
+                        next.automatic_update_checks_enabled = false;
+                        draft.set(next);
+                    },
+                    div { class: "onboarding-update-choice-title",
+                        OnboardingIcon { kind: ObIcon::Lock }
+                        span { "Disable automatic update checks" }
+                    }
+                    p { class: "onboarding-setting-desc",
+                        "ClipCraft will make no automatic update-check requests. You can still check manually anytime from Settings."
+                    }
+                }
+            }
+            p { class: "onboarding-update-privacy-note",
+                "Automatic checks retrieve public release information from GitHub at most once every 24 hours. They never send clipboard data and never download or install packages."
+            }
+        }
+    }
+}
+
+#[component]
 fn OnboardingThemeStep(mut draft: Signal<UserSettings>) -> Element {
     let service = use_context::<AppService>();
     let current = draft.read().clone();
@@ -758,6 +821,7 @@ fn OnboardingThemeStep(mut draft: Signal<UserSettings>) -> Element {
                                     let mut next = draft.read().clone();
                                     next.theme = mode;
                                     let _ = svc_t.save_settings(&next);
+                                    crate::ui::configure_gtk_theme(next.theme);
                                     draft.set(next);
                                 },
                                 div { class: "{swatch_class}",
@@ -1000,6 +1064,8 @@ pub fn OnboardingFlow(
                                     draft: draft,
                                     capture_target: capture_target,
                                 }
+                            } else if current_step == 7 {
+                                OnboardingUpdatesStep { draft: draft }
                             } else {
                                 OnboardingThemeStep { draft: draft }
                             }

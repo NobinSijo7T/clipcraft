@@ -172,7 +172,7 @@ ClipCraft uses Rust Edition `2021` (`Cargo.toml`). Contributors must adhere to:
 
 ### Required Local Verification Commands
 
-Verified against `Cargo.toml` and `.github/workflows/build-rpm.yml`:
+Verified against `Cargo.toml` and `.github/workflows/build.yml`:
 
 ```bash
 cargo fmt --all -- --check
@@ -338,7 +338,7 @@ Configure a **Branch protection rule** or **Repository Ruleset** targeting `main
 
 - **Require a pull request before merging** (allowing only maintainer-driven promotion PRs from `test`).
 - **Require approvals** from maintainers / code owners (`>= 1` maintainer approval).
-- **Require status checks to pass before merging** (require `.github/workflows/build-rpm.yml` and `.github/workflows/validate-contribution-target.yml`).
+- **Require status checks to pass before merging** (require `.github/workflows/build.yml` and `.github/workflows/validate-contribution-target.yml`).
 - **Restrict who can push to matching branches** (maintainers only; **never** permit external contributors to push or merge directly).
 - **Block force pushes** and **block branch deletions**.
 
@@ -349,7 +349,7 @@ Configure a **Branch protection rule** or **Repository Ruleset** targeting `test
 - **Require a pull request before merging** for all external contributions.
 - **Require status checks to pass before merging**, including:
   - Target validation (`validate-contribution-target.yml`)
-  - Formatting (`cargo fmt --all -- --check`), Clippy (`-D warnings`), tests, and packaging checks (`build-rpm.yml`) — note: update `.github/workflows/build-rpm.yml` trigger if you want `pull_request` checks on open/synchronize PRs into `test` rather than only on `closed`/merged PRs!
+  - Formatting (`cargo fmt --all -- --check`), Clippy (`-D warnings`), tests, and packaging checks (`build.yml`) — note: update `.github/workflows/build.yml` trigger if you want `pull_request` checks on open/synchronize PRs into `test` rather than only on `closed`/merged PRs!
 - **Require conversation resolution before merging**.
 - **Require maintainer review/approval before merging**.
 - **Block force pushes** and **block branch deletions**.
