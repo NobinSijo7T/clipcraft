@@ -477,10 +477,14 @@ jobs:
           SIGNING_TEST_DATA="${SIGNING_TEST_DIR}/detached-signature-test.txt"
           SIGNING_TEST_SIGNATURE="${SIGNING_TEST_DATA}.asc"
           SIGNING_PUBLIC_KEY="${SIGNING_TEST_DIR}/clipcraft-signing-key.gpg"
+          SIGNING_PUBLIC_KEY_ARMOR="${SIGNING_TEST_DIR}/clipcraft-signing-key.asc"
           printf 'ClipCraft signing validation\n' > "${SIGNING_TEST_DATA}"
           gpg --homedir "${GNUPGHOME}" --batch --export "${PACKAGE_SIGNING_KEY_ID}" \
             > "${SIGNING_PUBLIC_KEY}"
           test -s "${SIGNING_PUBLIC_KEY}"
+          gpg --homedir "${GNUPGHOME}" --batch --armor --export "${PACKAGE_SIGNING_KEY_ID}" \
+            > "${SIGNING_PUBLIC_KEY_ARMOR}"
+          test -s "${SIGNING_PUBLIC_KEY_ARMOR}"
           gpg_sign --local-user "${PACKAGE_SIGNING_KEY_ID}" --armor --detach-sign \
             --output "${SIGNING_TEST_SIGNATURE}" "${SIGNING_TEST_DATA}"
           gpgv --keyring "${SIGNING_PUBLIC_KEY}" \
@@ -488,7 +492,7 @@ jobs:
 
           RPM_FILE="$(find release-assets -maxdepth 1 -type f -name '*.rpm' -print -quit)"
           test -s "${RPM_FILE}"
-          rpm --import "${SIGNING_PUBLIC_KEY}"
+          rpm --import "${SIGNING_PUBLIC_KEY_ARMOR}"
           TEST_RPM="${SIGNING_TEST_DIR}/clipcraft-rpm-signing-test.rpm"
           cp "${RPM_FILE}" "${TEST_RPM}"
           bash packaging/sign-rpm.sh "${TEST_RPM}"
