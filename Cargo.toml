@@ -1,6 +1,6 @@
 [package]
 name = "clipcraft"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 authors = ["ClipCraft Contributors"]
 description = "A polished, Craft-inspired Linux desktop clipboard manager built with Rust and Dioxus"
@@ -28,6 +28,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
 url = "2"
+fastembed = { version = "7.8.0", default-features = false, features = ["onnx", "ort-download-binaries-rustls-tls"] }
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
 
 [profile.release]
 opt-level = "z"

@@ -8,11 +8,16 @@ pub fn SearchBar(
     date_filter: DateFilter,
     sort_order: SortOrder,
     view_mode: ViewMode,
+    smart_search: bool,
+    smart_search_available: bool,
+    smart_search_loading: bool,
+    smart_search_error: Option<String>,
     on_search: EventHandler<String>,
     on_type_change: EventHandler<Option<ContentType>>,
     on_date_change: EventHandler<DateFilter>,
     on_sort_change: EventHandler<SortOrder>,
     on_view_change: EventHandler<ViewMode>,
+    on_smart_search: EventHandler<bool>,
 ) -> Element {
     rsx! {
         div { class: "topbar",
@@ -55,6 +60,26 @@ pub fn SearchBar(
                             "Clear"
                         }
                     }
+                    button {
+                        class: if smart_search { "smart-search-chip active" } else { "smart-search-chip" },
+                        r#type: "button",
+                        title: if smart_search_available { "Find results by meaning, not just exact words" } else { "Smart Search model is unavailable" },
+                        "aria-label": "Smart Search",
+                        "aria-pressed": if smart_search { "true" } else { "false" },
+                        disabled: !smart_search_available,
+                        onclick: move |_| on_smart_search.call(!smart_search),
+                        if smart_search_loading { span { class: "smart-search-spinner", "⟳" } }
+                        else { span { "✦" } }
+                        " Smart Search"
+                    }
+                }
+                if let Some(error) = smart_search_error {
+                    div { class: "smart-search-error", role: "status",
+                        span { "{error}" }
+                        button { class: "btn-link", r#type: "button", onclick: move |_| on_smart_search.call(true), "Retry" }
+                    }
+                } else if !smart_search_available {
+                    div { class: "smart-search-error", role: "status", "Smart Search is unavailable because its local model files are missing." }
                 }
                 div { class: "view-switcher",
                     button {

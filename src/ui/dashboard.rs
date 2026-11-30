@@ -8,6 +8,8 @@ use dioxus::prelude::*;
 pub fn Dashboard(
     section: NavSection,
     entries: Vec<ClipboardEntry>,
+    smart_search: bool,
+    search_text: String,
     selected_index: Option<usize>,
     has_more: bool,
     view_mode: ViewMode,
@@ -118,8 +120,13 @@ pub fn Dashboard(
             if !has_regular && (!show_split_pinned || !has_pinned) {
                 div { class: "empty-state",
                     PixelSproutMark {}
-                    h3 { "No clipboard items here yet" }
-                    p { "Copy text, links, files, or capture a screenshot and it will appear here automatically." }
+                    if smart_search && !search_text.trim().is_empty() {
+                        h3 { "No matching results" }
+                        p { "Try describing what you're looking for differently." }
+                    } else {
+                        h3 { "No clipboard items here yet" }
+                        p { "Copy text, links, files, or capture a screenshot and it will appear here automatically." }
+                    }
                 }
             } else if has_regular {
                 div { class: "{container_class}",

@@ -120,6 +120,13 @@ pub fn ClipCraftUi() -> Element {
     let mut startup_update_check_started = use_signal(|| false);
     let update_checking = use_signal(|| false);
     let update_check_error = use_signal(|| Option::<String>::None);
+    let mut smart_search = use_signal(|| false);
+    let mut smart_results = use_signal(|| Option::<Vec<ClipboardEntry>>::None);
+    let smart_loading = use_signal(|| false);
+    let mut smart_error = use_signal(|| Option::<String>::None);
+    let smart_generation = use_hook(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
+    let semantic_job_busy =
+        use_hook(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
 
     // Lazy-loaded view selections
     let mut selected_kit_id = use_signal(|| Option::<i64>::None);
@@ -289,7 +296,115 @@ pub fn ClipCraftUi() -> Element {
         offset: 0,
     };
 
-    let mut entries = service.query_entries(&query);
+    let mut smart_results_effect = smart_results;
+    let mut smart_loading_effect = smart_loading;
+    let mut smart_error_effect = smart_error;
+    let smart_mode_effect = smart_search;
+    let svc_smart = service.clone();
+    let generation = smart_generation.clone();
+    use_effect(move || {
+        let enabled = *smart_mode_effect.read();
+        let text = debounced_search.read().clone();
+        let _ = *type_filter.read();
+        let _ = *date_filter.read();
+        let _ = *sort_order.read();
+        let _ = *selected_folder.read();
+        let _ = *selected_tag.read();
+        let _ = *active_section.read();
+        let limit_now = *page_limit.read();
+        let _ = *revision_tick.read();
+        let gen = generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        if !enabled {
+            smart_results_effect.set(None);
+            smart_loading_effect.set(false);
+            smart_error_effect.set(None);
+            return;
+        }
+        if text.trim().is_empty() {
+            smart_results_effect.set(None);
+            smart_loading_effect.set(false);
+            smart_error_effect.set(svc_smart.semantic_error());
+            return;
+        }
+        smart_loading_effect.set(true);
+        smart_error_effect.set(None);
+        let filter = active_section
+            .read()
+            .content_filter()
+            .or(*type_filter.read());
+        let q = SearchQuery {
+            text,
+            content_type: filter,
+            date_filter: *date_filter.read(),
+            sort_order: *sort_order.read(),
+            workspace_id: Some(active_ws_id),
+            folder_id: *selected_folder.read(),
+            tag_id: *selected_tag.read(),
+            version_group_id: None,
+            only_pinned: *active_section.read() == NavSection::Pinned,
+            only_favorites: *active_section.read() == NavSection::Favorites,
+            limit: limit_now + 1,
+            offset: 0,
+        };
+        if semantic_job_busy
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let svc = svc_smart.clone();
+        let mut results = smart_results_effect;
+        let mut loading = smart_loading_effect;
+        let mut error = smart_error_effect;
+        let generation = generation.clone();
+        let busy = semantic_job_busy.clone();
+        let mut refresh = revision_tick;
+        spawn(async move {
+            if generation.load(std::sync::atomic::Ordering::Acquire) != gen {
+                busy.store(false, std::sync::atomic::Ordering::Release);
+                let next_revision = *refresh.read() + 1;
+                refresh.set(next_revision);
+                return;
+            }
+            let result = tokio::task::spawn_blocking(move || svc.query_hybrid(&q, limit_now + 1))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+            busy.store(false, std::sync::atomic::Ordering::Release);
+            if generation.load(std::sync::atomic::Ordering::Acquire) != gen {
+                let next_revision = *refresh.read() + 1;
+                refresh.set(next_revision);
+                return;
+            }
+            if generation.load(std::sync::atomic::Ordering::Acquire) == gen {
+                loading.set(false);
+                match result {
+                    Ok(entries) => {
+                        results.set(Some(entries));
+                        error.set(None);
+                    }
+                    Err(message) => {
+                        results.set(None);
+                        error.set(Some(message));
+                    }
+                }
+            }
+        });
+    });
+
+    let mut entries = if *smart_search.read() {
+        smart_results
+            .read()
+            .clone()
+            .unwrap_or_else(|| service.query_entries(&query))
+    } else {
+        service.query_entries(&query)
+    };
     let has_more = entries.len() > limit;
     if has_more {
         entries.truncate(limit);
@@ -327,6 +442,7 @@ pub fn ClipCraftUi() -> Element {
     let svc_pause = service.clone();
     let svc_theme = service.clone();
     let svc_view = service.clone();
+    let svc_smart_toggle = service.clone();
     let svc_save = service.clone();
     let svc_menu_save = service.clone();
     let svc_add_ex = service.clone();
@@ -711,6 +827,10 @@ pub fn ClipCraftUi() -> Element {
                         date_filter: *date_filter.read(),
                         sort_order: *sort_order.read(),
                         view_mode: settings.view_mode,
+                        smart_search: *smart_search.read(),
+                        smart_search_available: crate::semantic::available(),
+                        smart_search_loading: *smart_loading.read(),
+                        smart_search_error: smart_error.read().clone(),
                         on_search: move |txt| {
                             search_draft.set(txt);
                             page_limit.set(60);
@@ -730,11 +850,23 @@ pub fn ClipCraftUi() -> Element {
                             let _ = svc_view.save_settings(&next);
                             revision_tick.set(svc_view.revision());
                         },
+                        on_smart_search: move |enabled| {
+                            smart_search.set(enabled);
+                            svc_smart_toggle.set_semantic_search_enabled(enabled);
+                            smart_results.set(None);
+                            smart_error.set(None);
+                            if enabled && *smart_search.read() {
+                                let next_revision = *revision_tick.read() + 1;
+                                revision_tick.set(next_revision);
+                            }
+                        },
                     }
 
                     Dashboard {
                         section: *active_section.read(),
                         entries: entries,
+                        smart_search: *smart_search.read(),
+                        search_text: debounced_search.read().clone(),
                         selected_index: *selected_card_idx.read(),
                         has_more: has_more,
                         view_mode: settings.view_mode,

@@ -397,6 +397,106 @@ impl Database {
         Ok(results)
     }
 
+    pub fn semantic_text(&self, id: i64) -> Result<Option<(String, String)>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        Ok(conn.query_row(
+            "SELECT content_hash, text_content FROM clipboard_entries
+             WHERE id = ?1 AND content_type IN ('text','url') AND is_sensitive = 0 AND text_content IS NOT NULL",
+            [id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?)
+    }
+
+    pub fn save_semantic_embedding(
+        &self,
+        id: i64,
+        hash: &str,
+        model_id: &str,
+        version: &str,
+        vector: &[f32],
+    ) -> Result<(), StorageError> {
+        if vector.len() != 384 || vector.iter().any(|v| !v.is_finite()) {
+            return Err(StorageError::Custom(
+                "Invalid semantic embedding dimensions or values".into(),
+            ));
+        }
+        let mut bytes = Vec::with_capacity(384 * 4);
+        for value in vector {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "INSERT INTO semantic_embeddings(entry_id, content_hash, model_id, model_version, dimensions, vector, updated_at)
+             SELECT ?1, ?2, ?3, ?4, 384, ?5, datetime('now') WHERE EXISTS (
+               SELECT 1 FROM clipboard_entries e WHERE e.id=?1 AND e.content_hash=?2 AND e.is_sensitive=0 AND e.content_type IN ('text','url')
+                 AND NOT EXISTS (SELECT 1 FROM app_exclusions x WHERE instr(lower(COALESCE(e.source_app,'')), lower(x.app_name)) > 0))
+             ON CONFLICT(entry_id) DO UPDATE SET content_hash=excluded.content_hash, model_id=excluded.model_id,
+               model_version=excluded.model_version, dimensions=excluded.dimensions, vector=excluded.vector, updated_at=excluded.updated_at",
+            params![id, hash, model_id, version, bytes],
+        )?;
+        Ok(())
+    }
+
+    pub fn pending_semantic_ids(
+        &self,
+        limit: usize,
+        model_id: &str,
+        version: &str,
+    ) -> Result<Vec<i64>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT e.id FROM clipboard_entries e LEFT JOIN semantic_embeddings s ON s.entry_id=e.id
+             WHERE e.content_type IN ('text','url') AND e.is_sensitive=0 AND e.text_content IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM app_exclusions x WHERE lower(COALESCE(e.source_app,'')) LIKE '%' || lower(x.app_name) || '%')
+               AND (s.entry_id IS NULL OR s.dimensions != 384 OR length(s.vector) != 1536
+                    OR s.content_hash != e.content_hash OR s.model_id != ?1 OR s.model_version != ?2)
+             ORDER BY e.id DESC LIMIT ?3")?;
+        let rows = stmt.query_map(params![model_id, version, limit as i64], |r| r.get(0))?;
+        let ids = rows.collect::<Result<Vec<i64>, _>>()?;
+        Ok(ids)
+    }
+
+    pub fn semantic_vectors(
+        &self,
+        ids: &[i64],
+        model_id: &str,
+        version: &str,
+    ) -> Result<Vec<(i64, Vec<f32>)>, StorageError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let placeholders = std::iter::repeat_n("?", ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT s.entry_id, s.vector FROM semantic_embeddings s JOIN clipboard_entries e ON e.id=s.entry_id
+             WHERE s.model_id=?1 AND s.model_version=?2 AND s.dimensions=384 AND s.content_hash=e.content_hash
+               AND e.is_sensitive=0 AND e.content_type IN ('text','url') AND s.entry_id IN ({placeholders})");
+        let mut stmt = conn.prepare(&sql)?;
+        let mut values = vec![
+            rusqlite::types::Value::Text(model_id.to_string()),
+            rusqlite::types::Value::Text(version.to_string()),
+        ];
+        values.extend(ids.iter().copied().map(rusqlite::types::Value::Integer));
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut result = Vec::new();
+        for row in rows {
+            let (id, bytes) = row?;
+            if bytes.len() != 1536 {
+                continue;
+            }
+            let (words, remainder) = bytes.as_chunks::<4>();
+            debug_assert!(remainder.is_empty());
+            let vector: Vec<f32> = words.iter().map(|word| f32::from_le_bytes(*word)).collect();
+            if vector.len() == 384 && vector.iter().all(|v| v.is_finite()) {
+                result.push((id, vector));
+            }
+        }
+        Ok(result)
+    }
+
     fn populate_tags_for_entries(
         conn: &Connection,
         entries: &mut [ClipboardEntry],
@@ -497,10 +597,15 @@ impl Database {
 
     pub fn set_sensitive(&self, id: i64, sensitive: bool) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE clipboard_entries SET is_sensitive = ?1 WHERE id = ?2",
             params![if sensitive { 1 } else { 0 }, id],
         )?;
+        if sensitive {
+            tx.execute("DELETE FROM semantic_embeddings WHERE entry_id=?1", [id])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1299,10 +1404,18 @@ impl Database {
             return Ok(());
         }
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT OR IGNORE INTO app_exclusions (app_name, created_at) VALUES (?1, ?2)",
             params![trimmed, Utc::now().to_rfc3339()],
         )?;
+        tx.execute(
+            "DELETE FROM semantic_embeddings WHERE entry_id IN (
+            SELECT id FROM clipboard_entries WHERE instr(lower(COALESCE(source_app,'')), ?1) > 0
+        )",
+            [&trimmed],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2487,6 +2600,58 @@ mod tests {
         let store = ImageStore::new(&dir).unwrap();
         let db = Database::open(&dir.join("clipcraft.db"), store).unwrap();
         (db, dir)
+    }
+
+    #[test]
+    fn semantic_embedding_persists_and_is_invalidated_on_text_change_or_delete() {
+        let (db, dir) = temp_db();
+        let id = db
+            .insert_text_entry(
+                ContentType::Text,
+                "before edit",
+                "text/plain",
+                Some("notes"),
+            )
+            .unwrap();
+        let (hash, _) = db.semantic_text(id).unwrap().unwrap();
+        let mut vector = vec![0.0; 384];
+        vector[0] = 1.0;
+        db.save_semantic_embedding(id, &hash, "test-model", "v1", &vector)
+            .unwrap();
+        assert_eq!(
+            db.semantic_vectors(&[id], "test-model", "v1").unwrap()[0].1,
+            vector
+        );
+
+        db.set_sensitive(id, true).unwrap();
+        assert!(db
+            .semantic_vectors(&[id], "test-model", "v1")
+            .unwrap()
+            .is_empty());
+        db.set_sensitive(id, false).unwrap();
+        let (hash, _) = db.semantic_text(id).unwrap().unwrap();
+        db.save_semantic_embedding(id, &hash, "test-model", "v1", &vector)
+            .unwrap();
+        db.add_exclusion("notes").unwrap();
+        assert!(db
+            .semantic_vectors(&[id], "test-model", "v1")
+            .unwrap()
+            .is_empty());
+
+        db.update_entry_text(id, "after edit").unwrap();
+        assert!(db
+            .semantic_vectors(&[id], "test-model", "v1")
+            .unwrap()
+            .is_empty());
+        let (hash, _) = db.semantic_text(id).unwrap().unwrap();
+        db.save_semantic_embedding(id, &hash, "test-model", "v1", &vector)
+            .unwrap();
+        db.delete_entry(id).unwrap();
+        assert!(db
+            .semantic_vectors(&[id], "test-model", "v1")
+            .unwrap()
+            .is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

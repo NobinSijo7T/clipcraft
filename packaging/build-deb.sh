@@ -29,6 +29,12 @@ if [ ! -s "${BIN_PATH}" ]; then
     exit 1
 fi
 
+MODEL_DIR="${ROOT_DIR}/assets/models"
+if [ ! -s "${MODEL_DIR}/semantic/all-minilm-l6-v2/onnx/model_quantized.onnx" ] || [ ! -s "${MODEL_DIR}/semantic/all-minilm-l6-v2/LICENSE" ] || [ ! -s "${MODEL_DIR}/ocr/pp-ocrv5/detection/PP-OCRv5_mobile_det_infer/inference.pdiparams" ] || [ ! -s "${MODEL_DIR}/ocr/pp-ocrv5/recognition/en_PP-OCRv5_mobile_rec_infer/inference.pdiparams" ]; then
+    echo "ERROR: Required semantic or OCR model files are missing from ${MODEL_DIR}" >&2
+    exit 1
+fi
+
 DEB_STAGE="${ROOT_DIR}/target/debbuild/${NAME}_${DEB_VERSION}_${ARCH}"
 rm -rf "${DEB_STAGE}"
 mkdir -p \
@@ -36,6 +42,7 @@ mkdir -p \
     "${DEB_STAGE}/usr/bin" \
     "${DEB_STAGE}/usr/share/applications" \
     "${DEB_STAGE}/usr/share/doc/${NAME}" \
+    "${DEB_STAGE}/usr/share/${NAME}/models" \
     "${DEB_STAGE}/usr/share/icons/hicolor/128x128/apps" \
     "${ROOT_DIR}/dist"
 
@@ -50,6 +57,8 @@ fi
 if [ -f "${ROOT_DIR}/README.md" ]; then
     install -Dm644 "${ROOT_DIR}/README.md" "${DEB_STAGE}/usr/share/doc/${NAME}/README.md"
 fi
+cp -a "${MODEL_DIR}/." "${DEB_STAGE}/usr/share/${NAME}/models/"
+install -Dm644 "${ROOT_DIR}/THIRD_PARTY_NOTICES.md" "${DEB_STAGE}/usr/share/doc/${NAME}/THIRD_PARTY_NOTICES.md"
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "${DEB_STAGE}/usr/share/applications/clipcraft.desktop"

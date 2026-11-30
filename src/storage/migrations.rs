@@ -58,7 +58,37 @@ pub fn run_migrations(conn: &Connection) -> Result<(), MigrationError> {
         )?;
     }
 
+    if current_version < 4 {
+        migrate_v4(conn)?;
+        conn.execute(
+            "INSERT INTO schema_version (version, applied_at) VALUES (4, datetime('now'))",
+            [],
+        )?;
+    }
+
     Ok(())
+}
+
+fn migrate_v4(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS semantic_embeddings (
+            entry_id INTEGER PRIMARY KEY REFERENCES clipboard_entries(id) ON DELETE CASCADE,
+            content_hash TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            model_version TEXT NOT NULL,
+            dimensions INTEGER NOT NULL CHECK(dimensions = 384),
+            vector BLOB NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_semantic_model ON semantic_embeddings(model_id, model_version);
+        CREATE TRIGGER IF NOT EXISTS semantic_embeddings_content_changed
+        AFTER UPDATE OF content_hash ON clipboard_entries
+        WHEN old.content_hash != new.content_hash BEGIN
+            DELETE FROM semantic_embeddings WHERE entry_id = old.id;
+        END;"
+    )?;
+    tx.commit()
 }
 
 fn migrate_v1(conn: &Connection) -> Result<(), rusqlite::Error> {

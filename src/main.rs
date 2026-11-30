@@ -2,6 +2,7 @@ mod app;
 mod cli;
 mod clipboard;
 mod models;
+mod semantic;
 mod storage;
 mod system;
 mod ui;

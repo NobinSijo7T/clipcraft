@@ -26,6 +26,9 @@ use tokio::sync::Notify;
 use tracing::{info, warn};
 
 const MAX_THUMB_CACHE_ENTRIES: usize = 20;
+// MiniLM cosine scores below this are too weak to present as a meaning match.
+// Keyword matches are handled separately so exact lexical search still works.
+const MIN_SMART_SEARCH_COSINE: f32 = 0.42;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MonitorStatus {
@@ -50,6 +53,9 @@ pub struct AppService {
     revision_notify: Arc<Notify>,
     update_check_generation: Arc<AtomicU64>,
     update_check_in_progress: Arc<AtomicBool>,
+    semantic_indexing: Arc<AtomicBool>,
+    semantic_enabled: Arc<AtomicBool>,
+    semantic_error: Arc<Mutex<Option<String>>>,
     update_state_lock: Arc<Mutex<()>>,
     running: Arc<AtomicBool>,
     data_dir: PathBuf,
@@ -84,6 +90,9 @@ impl AppService {
             revision_notify: Arc::new(Notify::new()),
             update_check_generation: Arc::new(AtomicU64::new(0)),
             update_check_in_progress: Arc::new(AtomicBool::new(false)),
+            semantic_indexing: Arc::new(AtomicBool::new(false)),
+            semantic_enabled: Arc::new(AtomicBool::new(false)),
+            semantic_error: Arc::new(Mutex::new(None)),
             update_state_lock: Arc::new(Mutex::new(())),
             running: Arc::new(AtomicBool::new(true)),
             data_dir,
@@ -121,6 +130,9 @@ impl AppService {
             revision_notify: Arc::new(Notify::new()),
             update_check_generation: Arc::new(AtomicU64::new(0)),
             update_check_in_progress: Arc::new(AtomicBool::new(false)),
+            semantic_indexing: Arc::new(AtomicBool::new(false)),
+            semantic_enabled: Arc::new(AtomicBool::new(false)),
+            semantic_error: Arc::new(Mutex::new(None)),
             update_state_lock: Arc::new(Mutex::new(())),
             running: Arc::new(AtomicBool::new(true)),
             data_dir,
@@ -629,6 +641,158 @@ impl AppService {
 
     pub fn query_entries(&self, query: &SearchQuery) -> Vec<ClipboardEntry> {
         self.db.query_entries(query).unwrap_or_default()
+    }
+
+    fn start_semantic_indexing(&self) {
+        if self
+            .semantic_indexing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let service = self.clone();
+        let worker = thread::Builder::new()
+            .name("clipcraft-semantic-indexer".into())
+            .spawn(move || {
+                let result = (|| -> Result<(), String> {
+                    if !service.semantic_enabled.load(Ordering::Acquire)
+                        || service.get_settings().private_mode
+                    {
+                        return Ok(());
+                    }
+                    let ids = service
+                        .db
+                        .pending_semantic_ids(
+                            1,
+                            crate::semantic::MODEL_ID,
+                            crate::semantic::MODEL_VERSION,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if ids.is_empty() {
+                        return Ok(());
+                    }
+                    for id in ids {
+                        if !service.semantic_enabled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let Some((hash, text)) =
+                            service.db.semantic_text(id).map_err(|e| e.to_string())?
+                        else {
+                            continue;
+                        };
+                        let vector = crate::semantic::embed(&text)?;
+                        service
+                            .db
+                            .save_semantic_embedding(
+                                id,
+                                &hash,
+                                crate::semantic::MODEL_ID,
+                                crate::semantic::MODEL_VERSION,
+                                &vector,
+                            )
+                            .map_err(|e| e.to_string())?;
+                    }
+                    // At most one clip is admitted by each explicit search.
+                    Ok(())
+                })();
+                if let Err(error) = &result {
+                    warn!("Semantic background indexing stopped: {error}");
+                }
+                *service.semantic_error.lock().unwrap() = result.err();
+                service.semantic_indexing.store(false, Ordering::Release);
+            });
+        if let Err(error) = worker {
+            self.semantic_indexing.store(false, Ordering::Release);
+            *self.semantic_error.lock().unwrap() =
+                Some(format!("Could not start semantic indexing: {error}"));
+        }
+    }
+
+    /// Run local keyword + embedding retrieval. Call from a blocking worker, never from a render.
+    pub fn query_hybrid(
+        &self,
+        query: &SearchQuery,
+        limit: usize,
+    ) -> Result<Vec<ClipboardEntry>, String> {
+        if query.text.trim().is_empty() {
+            return Ok(self.query_entries(query).into_iter().take(limit).collect());
+        }
+        let keyword = self.query_entries(query);
+        let settings = self.get_settings();
+        if settings.private_mode {
+            return Ok(keyword.into_iter().take(limit).collect());
+        }
+        let exclusions = self.list_exclusions();
+        let query_vector = crate::semantic::embed(&query.text)?;
+        self.start_semantic_indexing();
+
+        let mut pool_query = query.clone();
+        pool_query.text.clear();
+        pool_query.limit = 1000;
+        pool_query.offset = 0;
+        let eligible: Vec<ClipboardEntry> = self
+            .query_entries(&pool_query)
+            .into_iter()
+            .filter(|e| {
+                !e.is_sensitive && matches!(e.content_type, ContentType::Text | ContentType::Url)
+            })
+            .filter(|e| !is_app_excluded(e.source_app.as_deref(), &exclusions))
+            .collect();
+        let eligible_ids: std::collections::HashSet<i64> = eligible.iter().map(|e| e.id).collect();
+        let candidate_ids: Vec<i64> = eligible.iter().map(|e| e.id).collect();
+
+        let mut semantic_ranked: Vec<(i64, f32)> = self
+            .db
+            .semantic_vectors(
+                &candidate_ids,
+                crate::semantic::MODEL_ID,
+                crate::semantic::MODEL_VERSION,
+            )
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|(id, _)| eligible_ids.contains(id))
+            .map(|(id, vector)| (id, crate::semantic::cosine(&query_vector, &vector)))
+            .filter(|(_, score)| score.is_finite() && *score >= MIN_SMART_SEARCH_COSINE)
+            .collect();
+        semantic_ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let semantic_ids: Vec<i64> = semantic_ranked
+            .into_iter()
+            .take(200)
+            .map(|(id, _)| id)
+            .collect();
+        let keyword_ids: Vec<i64> = keyword
+            .iter()
+            .filter(|e| eligible_ids.contains(&e.id))
+            .map(|e| e.id)
+            .collect();
+        let ranked_ids = crate::semantic::rrf(&keyword_ids, &semantic_ids, limit);
+        let mut by_id: HashMap<i64, ClipboardEntry> = eligible
+            .into_iter()
+            .map(|entry| (entry.id, entry))
+            .collect();
+        // Keyword results can include eligible entries outside the bounded candidate pool.
+        for entry in keyword {
+            by_id.entry(entry.id).or_insert(entry);
+        }
+        Ok(ranked_ids
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .collect())
+    }
+
+    pub fn set_semantic_search_enabled(&self, enabled: bool) {
+        self.semantic_enabled.store(enabled, Ordering::Release);
+        if enabled {
+            *self.semantic_error.lock().unwrap() = None;
+        }
+    }
+
+    pub fn semantic_error(&self) -> Option<String> {
+        self.semantic_error
+            .lock()
+            .ok()
+            .and_then(|error| error.clone())
     }
 
     pub fn get_entry(&self, id: i64) -> Option<ClipboardEntry> {
@@ -1754,6 +1918,50 @@ mod tests {
         assert!(image_entry.tags.iter().any(|tag| tag.name == "image-rule"));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hybrid_search_finds_a_paraphrase_without_replacing_fts() {
+        if !crate::semantic::available() {
+            return;
+        }
+        let (svc, _written, dir) = test_service(false);
+        svc.set_semantic_search_enabled(true);
+        svc.db
+            .insert_text_entry(
+                ContentType::Text,
+                "Restart the computer after installing updates",
+                "text/plain",
+                Some("notes"),
+            )
+            .unwrap();
+        let query = SearchQuery {
+            text: "reboot the machine".into(),
+            workspace_id: Some(1),
+            ..Default::default()
+        };
+        // The first request queues the legacy library for background indexing.
+        let _ = svc.query_hybrid(&query, 10).unwrap();
+        for _ in 0..100 {
+            if !svc
+                .db
+                .pending_semantic_ids(1, crate::semantic::MODEL_ID, crate::semantic::MODEL_VERSION)
+                .unwrap()
+                .is_empty()
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            } else {
+                break;
+            }
+        }
+        let results = svc.query_hybrid(&query, 10).unwrap();
+        assert_eq!(
+            results
+                .first()
+                .and_then(|entry| entry.text_content.as_deref()),
+            Some("Restart the computer after installing updates")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

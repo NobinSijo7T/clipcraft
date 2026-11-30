@@ -92,7 +92,7 @@ cargo build --release
 
 | Area | Capabilities |
 | --- | --- |
-| **Clipboard Library** | Keep searchable local history for text, links, images, and files. Preview, copy, pin, favorite, and organize clips with folders and tags. |
+| **Clipboard Library** | Keep searchable local history for text, links, images, and files. Preview, copy, pin, favorite, and organize clips with folders and tags. Optional **Smart Search** combines FTS5 with local All-MiniLM-L6-v2 semantic ranking; it stays off until selected. |
 | **Quick Paste** | Open the compact `clipcraft --popup` window, search recent clips, and paste using the keyboard or on-screen actions. |
 | **Workspaces & Snippets** | Separate clipboard contexts with switching, archiving, and retention options. Manage single-text snippets (with shortcuts and tags) and step-by-step paste sequences with a guided **Copy & Next** workflow in one unified **Snippets** view. |
 | **Version History** | Find previous versions of copied text, inspect line-by-line changes side by side or inline, and restore older revisions when needed. |
