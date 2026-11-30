@@ -357,6 +357,22 @@ jobs:
               if (error.status !== 404) throw error;
             }
 
+      - name: Ensure stable release tag exists
+        env:
+          RELEASE_TAG: ${{ needs.validate-release-tag.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify --quiet "${RELEASE_TAG}^{commit}" >/dev/null; then
+            git tag --annotate --message "ClipCraft ${RELEASE_TAG}" \
+              "${RELEASE_TAG}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${RELEASE_TAG}"
+          fi
+          TAG_COMMIT="$(git rev-parse "${RELEASE_TAG}^{commit}")"
+          if [ "${TAG_COMMIT}" != "${GITHUB_SHA}" ]; then
+            echo "::error::Release tag ${RELEASE_TAG} does not point to this workflow commit."
+            exit 1
+          fi
+
       - name: Generate CycloneDX SBOM and release notes
         env:
           REPOSITORY: ${{ github.repository }}
