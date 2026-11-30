@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/NobinSijo7T/clipcraft/releases"><img src="https://img.shields.io/badge/version-0.1.0-0081c0?style=flat-square&logo=rust" alt="Version 0.1.0" /></a>
+  <a href="https://github.com/NobinSijo7T/clipcraft/releases"><img src="https://img.shields.io/badge/version-1.0.1-0081c0?style=flat-square&logo=rust" alt="Version 1.0.1" /></a>
   <a href="https://github.com/NobinSijo7T/clipcraft/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/rust-2021%20edition-1f1f29?style=flat-square&logo=rust" alt="Rust 2021" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-ClipCraft%20Source--Available%201.0-a0d7d1?style=flat-square" alt="ClipCraft Project-Only Source-Available License 1.0" /></a>
   <a href="#clipboard--desktop-support"><img src="https://img.shields.io/badge/display-Wayland%20%2B%20X11-41a1cf?style=flat-square&logo=wayland" alt="Wayland and X11" /></a>
@@ -104,6 +104,29 @@ cargo build --release
 | **Backup & Updates** | Export or import data, create local database backups, and optionally check for stable releases without uploading clipboard contents. |
 | **Linux Desktop Support** | Integrate with Wayland and X11/XWayland clipboard environments, with package options for Fedora/RPM and Debian/Ubuntu DEB systems. |
 
+## Memory & CPU Usage
+
+Resource use depends on the Linux distribution, desktop session, clipboard history, and whether Smart Search has loaded its model. Approximate RAM figures:
+
+| Mode | Approximate RAM | CPU usage |
+| --- | ---: | --- |
+| Idle | ~10 MB | Minimal; clipboard monitoring is mostly idle between checks. |
+| Regular use | ~45 MB | Brief activity while capturing clips, updating the database, or rendering the interface. |
+| Smart Search active | ~125–150 MB | Short bursts during local embedding and indexing; inference is limited to one CPU thread. |
+
+Smart Search loads its model on demand and releases it after a period of inactivity. Actual measurements vary by system and workload; these figures are estimates, not minimum or guaranteed limits.
+
+## Smart Search & Model Credits
+
+Smart Search adds meaning-based retrieval to ClipCraft's existing SQLite FTS5 search. When enabled, ClipCraft uses a local, quantized **All-MiniLM-L6-v2** model to compare your query with eligible text and URL clips. The model runs on your device; queries and clipboard text are not sent to a search service. Smart Search is off by default, so the model is loaded only when the feature is enabled and used.
+
+Thanks to the model authors and maintainers whose work makes these local features possible:
+
+- **Semantic search:** [Xenova/all-MiniLM-L6-v2 on Hugging Face](https://huggingface.co/Xenova/all-MiniLM-L6-v2), based on [sentence-transformers/all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2).
+- **OCR model assets:** [PP-OCRv5 mobile text detection](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det) and [English text recognition](https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec), maintained by PaddlePaddle.
+
+The PP-OCRv5 weights are included as model assets for future OCR integration; image OCR is not yet wired into ClipCraft's capture or search flow. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and the model cards for license and attribution details.
+
 ---
 
 ## Tech Stack
@@ -186,7 +209,7 @@ sudo dnf install -y \
 
 chmod +x packaging/build-rpm.sh
 ./packaging/build-rpm.sh
-sudo dnf install ./dist/clipcraft-0.1.0.x86_64.rpm
+sudo dnf install ./dist/clipcraft-1.0.1-1.x86_64.rpm
 ```
 
 </details>
@@ -204,7 +227,7 @@ sudo apt-get install -y \
 
 chmod +x packaging/build-deb.sh
 ./packaging/build-deb.sh
-sudo apt-get install ./dist/clipcraft_0.1.0_amd64.deb
+sudo apt-get install ./dist/clipcraft_1.0.1_amd64.deb
 ```
 
 </details>
@@ -240,7 +263,7 @@ sudo apt-get install ./dist/clipcraft_0.1.0_amd64.deb
 
 ## Contributing
 
-<p align="center">Contributions to ClipCraft are welcome. Please review the contributor guide and project requirements before submitting a pull request.</p>
+<p align="center">ClipCraft grows through community contributions. Whether you want to improve Smart Search, help integrate OCR, polish the desktop experience, or fix a small bug, your ideas and code are welcome. Start with a good first issue, share feedback, or open a pull request—we’re glad to build this together.</p>
 
 <p align="center">
   <a href="CONTRIBUTING.md">Contributing Guide</a> ·
@@ -249,3 +272,11 @@ sudo apt-get install ./dist/clipcraft_0.1.0_amd64.deb
 </p>
 
 <p align="center">External pull requests must follow the <code>test</code>-branch workflow; pull requests from external contributors targeting <code>main</code> are not accepted.</p>
+
+<p align="center">
+  <a href="https://buymeacoffee.com/nobinsijo3m">
+    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="48" />
+  </a>
+</p>
+
+<p align="center"><a href="THIRD_PARTY_NOTICES.md">View third-party notices and model attributions</a></p>

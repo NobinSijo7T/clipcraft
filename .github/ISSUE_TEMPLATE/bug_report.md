@@ -6,7 +6,7 @@ labels: bug
 assignees: ''
 ---
 
-> **Security Warning:** Do **not** submit security or privacy bypasses (such as Private Mode leaks or credential exposure) as a public issue. Follow [`SECURITY.md`](../../SECURITY.md) for private disclosure.
+> **Security Warning:** Do not post secrets, sensitive clipboard contents, or actionable exploit details. For a security concern, use the [Security Report form](security_report.md) and follow [`SECURITY.md`](../../SECURITY.md).
 > Never attach screenshots or logs containing real passwords, API keys, JWTs, or private clipboard history.
 
 ## Environment

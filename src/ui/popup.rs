@@ -13,9 +13,28 @@ fn copy_paste_and_exit(service: AppService, entry_id: i64) {
     std::thread::spawn(move || {
         // Allow compositor/WM to restore focus to the previously active app input box.
         std::thread::sleep(Duration::from_millis(120));
-        let _ = service.restore_to_clipboard(entry_id);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        service.restore_to_clipboard_with_callback(entry_id, move |result| {
+            let _ = sender.send(result);
+        });
+        match receiver.recv_timeout(Duration::from_secs(3)) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::error!(
+                    "Quick Paste could not restore clipboard entry {entry_id}: {error}"
+                );
+                std::process::exit(1);
+            }
+            Err(error) => {
+                tracing::error!("Timed out restoring clipboard entry {entry_id}: {error}");
+                std::process::exit(1);
+            }
+        }
         std::thread::sleep(Duration::from_millis(60));
-        let _ = crate::system::paste::simulate_ctrl_v();
+        if let Err(error) = crate::system::paste::simulate_ctrl_v() {
+            tracing::error!("Quick Paste could not send Ctrl+V: {error}");
+            std::process::exit(1);
+        }
         std::thread::sleep(Duration::from_millis(120));
         std::process::exit(0);
     });
@@ -47,8 +66,19 @@ pub fn QuickPopupUi() -> Element {
     let theme_attr = crate::system::theme::resolve_theme_attr(settings.theme);
     let accent_attr = settings.accent_color.as_str();
 
+    use_effect(move || {
+        let _selection = *selected_idx.read();
+        spawn(async move {
+            let _ = document::eval(
+                r#"await new Promise(requestAnimationFrame); document.querySelector(".popup-list .popup-item.selected")?.scrollIntoView({ block: "nearest" }); true;"#,
+            )
+            .await;
+        });
+    });
+
     let svc_enter = service.clone();
     let entries_enter = entries.clone();
+    let entries_for_click = entries.clone();
 
     rsx! {
         style { "{crate::ui::compiled_stylesheet()}" }
@@ -63,12 +93,14 @@ pub fn QuickPopupUi() -> Element {
                 }
                 match ev.key() {
                     Key::ArrowDown => {
+                        ev.prevent_default();
                         if count > 0 {
                             let cur = *selected_idx.read();
                             selected_idx.set((cur + 1).min(count - 1));
                         }
                     }
                     Key::ArrowUp => {
+                        ev.prevent_default();
                         let cur = *selected_idx.read();
                         selected_idx.set(cur.saturating_sub(1));
                     }
@@ -87,7 +119,9 @@ pub fn QuickPopupUi() -> Element {
             },
 
             div { class: "popup-header",
-                div { class: "popup-title-group",
+                div {
+                    class: "popup-title-group popup-drag-handle",
+                    onmousedown: move |_| dioxus::desktop::window().drag(),
                     h1 { class: "popup-title", "Quick Paste" }
                     span { class: "nav-count", "{count}" }
                 }
@@ -161,6 +195,11 @@ pub fn QuickPopupUi() -> Element {
                             {
                                 let is_sel = *selected_idx.read() == idx;
                                 let eid = item.id;
+                                let entries_click = entries_for_click.clone();
+                                let click_id = entries_click
+                                    .get(idx)
+                                    .map(|entry| entry.id)
+                                    .unwrap_or(eid);
                                 let is_pinned = item.is_pinned;
                                 let svc_click = service.clone();
                                 let svc_pin = service.clone();
@@ -181,8 +220,10 @@ pub fn QuickPopupUi() -> Element {
                                         class: if is_sel { "popup-item selected" } else { "popup-item" },
                                         onclick: move |_| {
                                             if !*is_pasting.read() {
+                                                selected_idx.set(idx);
                                                 is_pasting.set(true);
-                                                copy_paste_and_exit(svc_click.clone(), eid);
+                                                tracing::debug!("Quick Paste clicked entry {click_id}");
+                                                copy_paste_and_exit(svc_click.clone(), click_id);
                                             }
                                         },
                                         span { class: "popup-item-idx", "{idx + 1}" }

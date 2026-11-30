@@ -154,31 +154,41 @@ pub fn configure_gtk_window_controls() {
     let gtk_win = desktop.window.gtk_window().clone();
     gtk::glib::idle_add_local_once(move || {
         if let Some(titlebar) = gtk_win.titlebar() {
-            if let Ok(eb) = titlebar.downcast::<gtk::EventBox>() {
-                eb.set_above_child(false);
-                if let Some(child) = eb.child() {
+            let drag_area = if let Ok(event_box) = titlebar.clone().downcast::<gtk::EventBox>() {
+                event_box.set_above_child(false);
+                if let Some(child) = event_box.child() {
                     if let Ok(header) = child.downcast::<gtk::HeaderBar>() {
                         header.set_show_close_button(true);
-                        eb.remove(&header);
-                        gtk_win.set_titlebar(Some(&header));
-                        header.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
-                        let gtk_win_for_drag = gtk_win.clone();
-                        header.connect_button_press_event(move |_, event| {
-                            if event.button() != 1 {
-                                return gtk::glib::Propagation::Proceed;
-                            }
-                            let (x, y) = event.root();
-                            gtk_win_for_drag.begin_move_drag(
-                                event.button() as i32,
-                                x.round() as i32,
-                                y.round() as i32,
-                                event.time(),
-                            );
-                            gtk::glib::Propagation::Stop
-                        });
                     }
                 }
-            }
+                event_box
+            } else {
+                if let Ok(header) = titlebar.clone().downcast::<gtk::HeaderBar>() {
+                    header.set_show_close_button(true);
+                }
+                let event_box = gtk::EventBox::new();
+                event_box.set_above_child(false);
+                let no_titlebar: Option<&gtk::Widget> = None;
+                gtk_win.set_titlebar(no_titlebar);
+                event_box.add(&titlebar);
+                gtk_win.set_titlebar(Some(&event_box));
+                event_box
+            };
+            drag_area.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
+            let gtk_win_for_drag = gtk_win.clone();
+            drag_area.connect_button_press_event(move |_, event| {
+                if event.button() != 1 {
+                    return gtk::glib::Propagation::Proceed;
+                }
+                let (x, y) = event.root();
+                gtk_win_for_drag.begin_move_drag(
+                    event.button() as i32,
+                    x.round() as i32,
+                    y.round() as i32,
+                    event.time(),
+                );
+                gtk::glib::Propagation::Stop
+            });
         }
         gtk_win.set_deletable(true);
     });
