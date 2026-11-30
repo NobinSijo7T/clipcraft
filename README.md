@@ -39,6 +39,12 @@
 
 <p align="center">Stable Linux packages are published on the <a href="https://github.com/NobinSijo7T/clipcraft/releases">GitHub Releases</a> page.</p>
 
+<p align="center">
+  <a href="https://buymeacoffee.com/nobinsijo3m">
+    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="48" />
+  </a>
+</p>
+
 ---
 
 **ClipCraft** is a native, local-first Linux clipboard workspace built with **Rust**, **Dioxus Desktop**, **SQLite + FTS5**, and dedicated **Wayland** (`wl-clipboard`) and **X11/XWayland** (`x11rb`) adapters. All clipboard history, images, workspaces, and rules remain strictly local under your user data directory.
@@ -272,11 +278,5 @@ sudo apt-get install ./dist/clipcraft_1.0.1_amd64.deb
 </p>
 
 <p align="center">External pull requests must follow the <code>test</code>-branch workflow; pull requests from external contributors targeting <code>main</code> are not accepted.</p>
-
-<p align="center">
-  <a href="https://buymeacoffee.com/nobinsijo3m">
-    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="48" />
-  </a>
-</p>
 
 <p align="center"><a href="THIRD_PARTY_NOTICES.md">View third-party notices and model attributions</a></p>

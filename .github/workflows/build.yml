@@ -228,94 +228,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish-main-build:
-    name: Publish latest main build preview
-    needs:
-      - validate
-      - build-rpm
-      - build-deb
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency:
-      group: clipcraft-main-preview
-      cancel-in-progress: false
-    steps:
-      - name: Download RPM package
-        uses: actions/download-artifact@v4
-        with:
-          name: clipcraft-rpm
-          path: release-assets
-
-      - name: Download DEB package
-        uses: actions/download-artifact@v4
-        with:
-          name: clipcraft-deb
-          path: release-assets
-
-      - name: Generate preview checksums and notes
-        env:
-          RELEASE_TAG: main-build-${{ github.run_id }}
-          COMMIT_SHA: ${{ github.sha }}
-          RUN_ID: ${{ github.run_id }}
-          SERVER_URL: ${{ github.server_url }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          (cd release-assets && sha256sum ./*.rpm ./*.deb > SHA256SUMS)
-          {
-            printf 'This is an unsigned development preview from commit `%s` on `main`.\n\n' "${COMMIT_SHA}"
-            printf '**Do not use this prerelease as a stable installation.** Automatic update checks only consider stable version tags.\n\n'
-            printf 'Packages were built by [GitHub Actions run #%s](%s/%s/actions/runs/%s).\n' \
-              "${RUN_ID}" "${SERVER_URL}" "${REPOSITORY}" "${RUN_ID}"
-          } > release-assets/release_notes.md
-
-      - name: Publish rolling main prerelease
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: main-build-${{ github.run_id }}
-          target_commitish: ${{ github.sha }}
-          name: ClipCraft main preview (${{ github.sha }})
-          prerelease: true
-          draft: false
-          make_latest: false
-          body_path: release-assets/release_notes.md
-          generate_release_notes: false
-          overwrite_files: true
-          files: |
-            release-assets/*.rpm
-            release-assets/*.deb
-            release-assets/SHA256SUMS
-            release-assets/release_notes.md
-
-      - name: Delete older main preview releases
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const releases = await github.paginate(
-              github.rest.repos.listReleases,
-              { ...context.repo, per_page: 100 },
-            );
-            const previews = releases
-              .filter((release) =>
-                release.prerelease &&
-                release.published_at &&
-                /^main-build-\d+$/.test(release.tag_name)
-              )
-              .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at));
-            for (const release of previews.slice(1)) {
-              core.info(`Deleting old main preview ${release.tag_name}; retaining its Git tag.`);
-              await github.rest.repos.deleteRelease({
-                ...context.repo,
-                release_id: release.id,
-              });
-            }
-
   validate-release-tag:
-    name: Validate stable release tag
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Validate stable release version
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    outputs:
+      release_tag: ${{ steps.release.outputs.tag }}
+      publish_release: ${{ steps.release.outputs.publish == 'true' && steps.existing_release.outputs.publish == 'true' }}
     steps:
       - name: Check out full history
         uses: actions/checkout@v4
@@ -323,26 +242,64 @@ jobs:
           fetch-depth: 0
           lfs: true
 
-      - name: Require an approved main commit and matching version
+      - name: Resolve release tag and validate version
+        id: release
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
+          CARGO_VERSION="$(sed -nE 's/^version = "([^"]+)".*/\1/p' Cargo.toml | head -n1)"
+          TAG="v${CARGO_VERSION}"
           if ! [[ "${TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Stable release tags must use vMAJOR.MINOR.PATCH."
+            echo "::error::Cargo.toml version must use MAJOR.MINOR.PATCH for stable releases."
             exit 1
           fi
           git fetch origin main:refs/remotes/origin/main
-          TAG_COMMIT="$(git rev-parse "${TAG}^{commit}")"
-          test "${TAG_COMMIT}" = "${GITHUB_SHA}"
-          if ! git merge-base --is-ancestor "${TAG_COMMIT}" origin/main; then
-            echo "::error::Stable releases must point to a commit reachable from main."
-            exit 1
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [ "${TAG}" != "v${CARGO_VERSION}" ]; then
+              echo "::error::Tag ${TAG} does not match Cargo version ${CARGO_VERSION}."
+              exit 1
+            fi
+            TAG_COMMIT="$(git rev-parse "${TAG}^{commit}")"
+            test "${TAG_COMMIT}" = "${GITHUB_SHA}"
+            if ! git merge-base --is-ancestor "${TAG_COMMIT}" origin/main; then
+              echo "::error::Stable releases must point to a commit reachable from main."
+              exit 1
+            fi
+            PUBLISH_RELEASE=true
+          else
+            EXISTING_TAG_COMMIT="$(git rev-parse --verify "${TAG}^{commit}" 2>/dev/null || true)"
+            if [ -n "${EXISTING_TAG_COMMIT}" ] && [ "${EXISTING_TAG_COMMIT}" != "${GITHUB_SHA}" ]; then
+              echo "::notice::Skipping stable release: ${TAG} already points to another commit. Bump Cargo.toml for the next release."
+              PUBLISH_RELEASE=false
+            else
+              PUBLISH_RELEASE=true
+            fi
           fi
-          CARGO_VERSION="$(sed -nE 's/^version = "([^"]+)".*/\1/p' Cargo.toml | head -n1)"
-          if [ "${TAG}" != "v${CARGO_VERSION}" ]; then
-            echo "::error::Tag ${TAG} does not match Cargo version ${CARGO_VERSION}."
-            exit 1
-          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "publish=${PUBLISH_RELEASE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check whether this release is already published
+        id: existing_release
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            try {
+              const { data: release } = await github.rest.repos.getReleaseByTag({
+                ...context.repo,
+                tag: process.env.RELEASE_TAG,
+              });
+              if (!release.draft) {
+                core.notice(`Skipping stable release: ${process.env.RELEASE_TAG} is already published.`);
+                core.setOutput("publish", "false");
+              } else {
+                core.setOutput("publish", "true");
+              }
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              core.setOutput("publish", "true");
+            }
 
   publish-release:
     name: Sign, publish repositories, and release
@@ -351,7 +308,7 @@ jobs:
       - build-rpm
       - build-deb
       - validate-release-tag
-    if: startsWith(github.ref, 'refs/tags/v') && needs.validate-release-tag.result == 'success'
+    if: needs.validate-release-tag.outputs.publish_release == 'true'
     runs-on: ubuntu-24.04
     environment:
       name: stable-release
@@ -384,12 +341,14 @@ jobs:
 
       - name: Reject an already-published tag
         uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ needs.validate-release-tag.outputs.release_tag }}
         with:
           script: |
             try {
               const { data: release } = await github.rest.repos.getReleaseByTag({
                 ...context.repo,
-                tag: context.ref.replace("refs/tags/", ""),
+                tag: process.env.RELEASE_TAG,
               });
               if (!release.draft) {
                 core.setFailed("This tag already has a published release; create a new stable version instead.");
@@ -401,7 +360,8 @@ jobs:
       - name: Generate CycloneDX SBOM and release notes
         env:
           REPOSITORY: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.validate-release-tag.outputs.release_tag }}
+          COMMIT_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
           SERVER_URL: ${{ github.server_url }}
           PACKAGE_REPO_BASE_URL: ${{ vars.PACKAGE_REPO_BASE_URL }}
@@ -417,10 +377,10 @@ jobs:
 
           PREV_TAG="$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -vx "${RELEASE_TAG}" | head -n1 || true)"
           if [ -n "${PREV_TAG}" ]; then
-            COMMITS="$(git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..${RELEASE_TAG}")"
+            COMMITS="$(git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..${COMMIT_SHA}")"
             COMPARE_LINK="https://github.com/${REPOSITORY}/compare/${PREV_TAG}...${RELEASE_TAG}"
           else
-            COMMITS="$(git log --no-merges --pretty=format:'- %s' -n 20 "${RELEASE_TAG}")"
+            COMMITS="$(git log --no-merges --pretty=format:'- %s' -n 20 "${COMMIT_SHA}")"
             COMPARE_LINK="https://github.com/${REPOSITORY}/commits/${RELEASE_TAG}"
           fi
           RPM_FILE="$(basename "$(find release-assets -maxdepth 1 -type f -name '*.rpm' -print -quit)")"
@@ -428,8 +388,8 @@ jobs:
           test -n "${RPM_FILE}"
           test -n "${DEB_FILE}"
           {
-            printf '## Release\n\n'
-            printf '%s is a stable ClipCraft release with Linux desktop fixes and improvements.\n\n' "${RELEASE_TAG}"
+            printf '## ClipCraft %s\n\n' "${RELEASE_TAG}"
+            printf 'ClipCraft is a polished, Craft-inspired Linux desktop clipboard manager built with Rust and Dioxus. This stable release includes the changes below and signed packages for Fedora, Debian, and Ubuntu.\n\n'
             printf '## Changelog\n\n%s\n\n' "${COMMITS}"
             printf 'Full list of changes: [%s...%s](%s)\n\n' "${PREV_TAG:-initial}" "${RELEASE_TAG}" "${COMPARE_LINK}"
             printf '## Install from this release\n\n'
@@ -564,8 +524,9 @@ jobs:
       - name: Create draft GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ClipCraft ${{ github.ref_name }}
+          tag_name: ${{ needs.validate-release-tag.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: ClipCraft ${{ needs.validate-release-tag.outputs.release_tag }}
           draft: true
           body_path: release-assets/release_notes.md
           generate_release_notes: false
@@ -581,12 +542,13 @@ jobs:
 
       - name: Verify required draft release assets
         uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ needs.validate-release-tag.outputs.release_tag }}
         with:
           script: |
-            const tag = context.ref.replace("refs/tags/", "");
             const { data: release } = await github.rest.repos.getReleaseByTag({
               ...context.repo,
-              tag,
+              tag: process.env.RELEASE_TAG,
             });
             const assets = await github.paginate(
               github.rest.repos.listReleaseAssets,
@@ -632,12 +594,13 @@ jobs:
 
       - name: Publish stable GitHub Release after repository deployment
         uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ needs.validate-release-tag.outputs.release_tag }}
         with:
           script: |
-            const tag = context.ref.replace("refs/tags/", "");
             const { data: release } = await github.rest.repos.getReleaseByTag({
               ...context.repo,
-              tag,
+              tag: process.env.RELEASE_TAG,
             });
             await github.rest.repos.updateRelease({
               ...context.repo,
@@ -647,12 +610,14 @@ jobs:
             });
 
       - name: Verify public release accessibility
+        env:
+          RELEASE_TAG: ${{ needs.validate-release-tag.outputs.release_tag }}
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --location \
             --retry 5 --retry-delay 2 --retry-connrefused \
             --output /dev/null \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
+            "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
 
       - name: Keep only the latest three stable releases
         uses: actions/github-script@v7
