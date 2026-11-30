@@ -75,7 +75,7 @@ jobs:
             libsoup3-devel javascriptcoregtk4.1-devel libxdo-devel \
             rpm-build rpmdevtools desktop-file-utils librsvg2-tools \
             hicolor-icon-theme wl-clipboard libnotify xdg-utils \
-            tar gzip rsync curl ca-certificates git xz
+            tar gzip rsync curl ca-certificates git git-lfs xz
 
       - name: Check out source
         uses: actions/checkout@v4
