@@ -526,6 +526,7 @@ jobs:
           path: repo-site
 
       - name: Create draft GitHub Release
+        id: draft_release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.validate-release-tag.outputs.release_tag }}
@@ -545,15 +546,33 @@ jobs:
             release-assets/release_notes.md
 
       - name: Verify required draft release assets
+        id: verify_draft_release
         uses: actions/github-script@v7
         env:
+          RELEASE_ID: ${{ steps.draft_release.outputs.id }}
           RELEASE_TAG: ${{ needs.validate-release-tag.outputs.release_tag }}
         with:
           script: |
-            const { data: release } = await github.rest.repos.getReleaseByTag({
-              ...context.repo,
-              tag: process.env.RELEASE_TAG,
-            });
+            let release;
+            const outputId = Number(process.env.RELEASE_ID);
+            if (Number.isInteger(outputId) && outputId > 0) {
+              ({ data: release } = await github.rest.repos.getRelease({
+                ...context.repo,
+                release_id: outputId,
+              }));
+            } else {
+              const releases = await github.paginate(
+                github.rest.repos.listReleases,
+                { ...context.repo, per_page: 100 },
+              );
+              release = releases.find(
+                (item) => item.draft && item.tag_name === process.env.RELEASE_TAG,
+              );
+            }
+            if (!release || release.tag_name !== process.env.RELEASE_TAG) {
+              core.setFailed(`Draft release for ${process.env.RELEASE_TAG} was not found.`);
+              return;
+            }
             const assets = await github.paginate(
               github.rest.repos.listReleaseAssets,
               { ...context.repo, release_id: release.id },
@@ -579,7 +598,9 @@ jobs:
                   !release.draft ? "release is not a draft; " : ""
                 }${missing.length ? `missing ${missing.join(", ")}` : ""}`,
               );
+              return;
             }
+            core.setOutput("release_id", String(release.id));
 
       - name: Deploy signed repositories to GitHub Pages
         id: deployment
@@ -599,16 +620,17 @@ jobs:
       - name: Publish stable GitHub Release after repository deployment
         uses: actions/github-script@v7
         env:
-          RELEASE_TAG: ${{ needs.validate-release-tag.outputs.release_tag }}
+          RELEASE_ID: ${{ steps.verify_draft_release.outputs.release_id }}
         with:
           script: |
-            const { data: release } = await github.rest.repos.getReleaseByTag({
-              ...context.repo,
-              tag: process.env.RELEASE_TAG,
-            });
+            const releaseId = Number(process.env.RELEASE_ID);
+            if (!Number.isInteger(releaseId) || releaseId <= 0) {
+              core.setFailed("Missing verified draft release ID.");
+              return;
+            }
             await github.rest.repos.updateRelease({
               ...context.repo,
-              release_id: release.id,
+              release_id: releaseId,
               draft: false,
               prerelease: false,
             });
